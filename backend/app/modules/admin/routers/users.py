@@ -1,4 +1,4 @@
-﻿# File Name: users.py
+# File Name: users.py
 # Description: API routers for Admin User Management (F-ADMIN-01).
 # Created At: 2026-09-29
 # Created By: Tam Khang
@@ -36,7 +36,7 @@ router = APIRouter(prefix="/api/v1/admin/users", tags=["admin-users"])
 
 def require_admin_privilege(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> User:
     """
-    Enforces that current user is an Administrator or possesses ADMIN_USER permissions.
+    Enforces that current user is an Administrator or possesses read/manage ADMIN_USER permissions.
     """
     role = db.query(Role).filter(Role.role_id == current_user.role_id).first()
     role_name = role.name.lower() if role else ""
@@ -52,6 +52,29 @@ def require_admin_privilege(current_user: User = Depends(get_current_user), db: 
         detail={
             "code": "ERR-AUTH-FORBIDDEN",
             "message": "Administrative privileges required to access this endpoint."
+        }
+    )
+
+
+def require_admin_manage(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> User:
+    """
+    Enforces write/manage administrative privileges (Admin role or ADMIN_USER_MANAGE permission).
+    Read-only ADMIN_USER_VIEW is explicitly rejected for mutating endpoints.
+    """
+    role = db.query(Role).filter(Role.role_id == current_user.role_id).first()
+    role_name = role.name.lower() if role else ""
+    if role_name == "admin":
+        return current_user
+
+    effective_perms = PermissionService.get_effective_permissions(db, current_user.user_id, current_user.role_id)
+    if "ADMIN_USER_MANAGE" in effective_perms:
+        return current_user
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail={
+            "code": "ERR-AUTH-FORBIDDEN",
+            "message": "Administrative write privileges required to perform this action."
         }
     )
 
@@ -94,7 +117,7 @@ def list_users(
     )
 
 
-@router.post("", response_model=AdminUserCreateResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_admin_privilege)])
+@router.post("", response_model=AdminUserCreateResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_admin_manage)])
 def create_user(
     payload: AdminUserCreateRequest,
     response: Response,
@@ -154,7 +177,7 @@ def download_import_template(fmt: str = Query("xlsx", alias="format", pattern="^
     )
 
 
-@router.post("/import-excel", dependencies=[Depends(require_admin_privilege)])
+@router.post("/import-excel", dependencies=[Depends(require_admin_manage)])
 def import_users_excel(
     file: UploadFile = File(...),
     dry_run: bool = Query(False),
@@ -242,7 +265,7 @@ def get_user_detail(
     }
 
 
-@router.put("/{user_id}", dependencies=[Depends(require_admin_privilege)])
+@router.put("/{user_id}", dependencies=[Depends(require_admin_manage)])
 def update_user(
     user_id: UUID,
     payload: AdminUserUpdateRequest,
@@ -255,7 +278,7 @@ def update_user(
     return AdminUserService.update_user(db=db, user_id=user_id, payload=payload, acting_user_id=current_user.user_id)
 
 
-@router.patch("/{user_id}/status", dependencies=[Depends(require_admin_privilege)])
+@router.patch("/{user_id}/status", dependencies=[Depends(require_admin_manage)])
 def update_user_status(
     user_id: UUID,
     payload: AdminUserStatusUpdateRequest,
@@ -268,7 +291,7 @@ def update_user_status(
     return AdminUserService.update_status(db=db, user_id=user_id, new_status=payload.status, reason=payload.reason, acting_user_id=current_user.user_id)
 
 
-@router.delete("/{user_id}", dependencies=[Depends(require_admin_privilege)])
+@router.delete("/{user_id}", dependencies=[Depends(require_admin_manage)])
 def delete_user(
     user_id: UUID,
     db: Session = Depends(get_db),
@@ -281,7 +304,7 @@ def delete_user(
     return AdminUserService.soft_delete_user(db=db, user_id=user_id, acting_user_id=current_user.user_id)
 
 
-@router.post("/{user_id}/restore", dependencies=[Depends(require_admin_privilege)])
+@router.post("/{user_id}/restore", dependencies=[Depends(require_admin_manage)])
 def restore_user(
     user_id: UUID,
     db: Session = Depends(get_db)
@@ -292,7 +315,7 @@ def restore_user(
     return AdminUserService.restore_user(db=db, user_id=user_id)
 
 
-@router.post("/{user_id}/reset-password", response_model=AdminUserResetPasswordResponse, dependencies=[Depends(require_admin_privilege)])
+@router.post("/{user_id}/reset-password", response_model=AdminUserResetPasswordResponse, dependencies=[Depends(require_admin_manage)])
 def reset_user_password(
     user_id: UUID,
     response: Response,

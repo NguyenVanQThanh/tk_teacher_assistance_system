@@ -47,12 +47,14 @@ class ClassService:
         Validate that homeroom_teacher_id references an Active user with Teacher role.
         Raises 400 ERR-ACAD-INVALID_HOMEROOM_TEACHER if invalid.
         """
+        from sqlalchemy import func
+        from app.modules.auth.access_policy import TEACHER_ROLES
         teacher = (
             db.query(User)
             .join(Role, User.role_id == Role.role_id)
             .filter(
                 User.user_id == teacher_id,
-                Role.name == "Teacher",
+                func.lower(Role.name).in_(TEACHER_ROLES),
                 User.status.in_(["Active", "ACTIVE"])
             )
             .first()
@@ -86,16 +88,22 @@ class ClassService:
         if homeroom_teacher_id is not None:
             ClassService._validate_homeroom_teacher(db, homeroom_teacher_id)
 
-        existing = ClassRepository.get_by_name(db, class_name)
+        # Check across all rows (including soft-deleted) because Class.class_name has a table-wide UNIQUE constraint.
+        existing = db.query(Class).filter(Class.class_name == class_name).first()
         if existing:
             logger.warning(
                 "Domain Event: EVT-ACAD-CLASS_CREATED failed — duplicate name: %s", class_name
+            )
+            msg = (
+                "Class name already exists in the system (soft-deleted; restore it instead)."
+                if existing.status == "DELETED"
+                else "Class name already exists in the system."
             )
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={
                     "code": "ERR-ACAD-CLASS_DUPLICATE_NAME",
-                    "message": "Class name already exists in the system."
+                    "message": msg
                 }
             )
 

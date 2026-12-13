@@ -2,8 +2,8 @@
 # Description: API Router for Teacher and Homeroom Teacher Dashboard metrics, learning quality radar analytics, recent submissions, and weekly schedule.
 # Created At: 2026-10-25
 # Created By: Tam Khang
-# Updated At: 2026-11-13
-# Updated By: AI Agent
+# Updated At: 2026-12-13
+# Updated By: Tam Khang
 
 from typing import List, Optional, Dict, Any
 from uuid import UUID
@@ -114,7 +114,7 @@ def validate_class_access_for_dashboard(
         )
 
     role_name = get_user_role_name(db, current_user)
-    if role_name in _SCOPED_ROLES:
+    if (role_name or "").lower() != "admin":
         is_homeroom = (cls.homeroom_teacher_id == current_user.user_id)
         is_assigned = db.query(TeacherSubject.teacher_id).filter(
             TeacherSubject.class_id == class_id,
@@ -172,7 +172,7 @@ def get_teacher_dashboard(
         all_class_ids.add(homeroom_class.class_id)
 
     # Only Admin has platform-wide fallback view if they have no explicit assignments
-    if not all_class_ids and role_name not in _SCOPED_ROLES:
+    if not all_class_ids and (role_name or "").lower() == "admin":
         all_classes = db.query(Class).filter(Class.status != "DELETED").all()
         all_class_ids = {c.class_id for c in all_classes}
 
@@ -184,42 +184,19 @@ def get_teacher_dashboard(
         StudentClass.status != "DELETED"
     ).scalar() or 0
 
-    # 3. Retrieve student attempts for these classes
-    attempts_query = db.query(
-        StudentExerciseAttempt, User, Exercise, Class
-    ).join(
-        User, StudentExerciseAttempt.student_id == User.user_id
-    ).join(
-        ClassAssignment, StudentExerciseAttempt.assignment_id == ClassAssignment.assignment_id
-    ).join(
-        Exercise, ClassAssignment.exercise_id == Exercise.exercise_id
-    ).join(
-        Class, ClassAssignment.class_id == Class.class_id
-    ).filter(
-        ClassAssignment.class_id.in_(all_class_ids),
-        ClassAssignment.owner_student_id.is_(None),  # exclude personal student AI assignments
-        StudentExerciseAttempt.status != "DELETED",
-        # Recent submissions list only ungraded work; graded/approved attempts must not reappear
-        StudentExerciseAttempt.is_finished.is_(True),
-        StudentExerciseAttempt.score.is_(None),
-        StudentExerciseAttempt.status != "approved"
-    )
-
-    all_attempts = attempts_query.order_by(
-        func.coalesce(
-            StudentExerciseAttempt.end_time,
-            StudentExerciseAttempt.start_time,
-            StudentExerciseAttempt.created_at
-        ).desc()
-    ).limit(50).all()
-
-    # Pending grading count: reuse the exact same service used by the Grading & Feedback page
-    # so both screens always show identical numbers (no hardcoded fallback).
-    grading_stats = AttemptService(db).get_grading_dashboard(current_user)
+    # 3. Use AttemptService as the single source of truth for BOTH pending grading count and
+    #    recent submissions so the metric card, table, and Grading page always match.
+    attempt_service = AttemptService(db)
+    finished_attempts = attempt_service.list_attempts(current_user=current_user, is_finished=True)
+    grading_stats = attempt_service.get_grading_dashboard(current_user, finished_attempts)
     pending_grading_count = grading_stats.pending_grading_count
-    pending_review_count = grading_stats.pending_review_count
 
-    # 4. Construct recent submissions list
+    pending_attempts = [
+        a for a in finished_attempts
+        if AttemptService.resolve_attempt_status(a) == "pending_grading"
+    ]
+
+    # 4. Construct recent submissions list from the exact same pending-grading subset
     avatar_color_palette = [
         {"bg": "#E0E7FF", "color": "#4338CA"},
         {"bg": "#FEF3C7", "color": "#D97706"},
@@ -229,10 +206,11 @@ def get_teacher_dashboard(
     ]
 
     recent_submissions: List[RecentSubmissionItem] = []
-    for idx, (att, stu, ex, cls) in enumerate(all_attempts[:6]):
+    for idx, att in enumerate(pending_attempts[:6]):
         palette = avatar_color_palette[idx % len(avatar_color_palette)]
-        name_parts = (stu.full_name or "Học sinh").strip().split(" ")
-        initial = (name_parts[0][0] + name_parts[-1][0]).upper() if len(name_parts) >= 2 else (stu.full_name or "HS")[:2].upper()
+        student_name = att.student_name or f"Học sinh {idx+1}"
+        name_parts = student_name.strip().split(" ")
+        initial = (name_parts[0][0] + name_parts[-1][0]).upper() if len(name_parts) >= 2 else student_name[:2].upper()
 
         # Format submitted time in Vietnam timezone (UTC+7)
         time_ref = att.end_time or att.start_time
@@ -244,31 +222,24 @@ def get_teacher_dashboard(
             local_time = time_ref.astimezone(tz_vn)
             time_str = local_time.strftime("%d/%m, %H:%M")
 
-        is_late = False
-        status_code = "submitted"
-        status_label = "Đã nộp"
-        if att.score is None:
-            status_code = "submitted"
-            status_label = "Đã nộp"
-        else:
-            status_code = "graded"
-            status_label = f"{float(att.score):.1f} điểm"
+        status_code = "submitted" if att.score is None else "graded"
+        status_label = "Đã nộp" if att.score is None else f"{float(att.score):.1f} điểm"
 
         recent_submissions.append(RecentSubmissionItem(
             id=str(att.attempt_id),
-            student_name=stu.full_name or f"Học sinh {idx+1}",
+            student_name=student_name,
             avatar_initial=initial,
             avatar_bg=palette["bg"],
             avatar_color=palette["color"],
-            exercise_title=ex.title,
-            class_name=cls.class_name,
+            exercise_title=att.exercise_title,
+            class_name=att.class_name,
             submitted_time=time_str,
             status=status_code,
             status_label=status_label,
             score=float(att.score) if att.score is not None else None,
             assignment_id=str(att.assignment_id),
-            is_exam=ex.exercise_kind == "EXAM",
-            answers_released=bool(att.assignment and att.assignment.answers_released_at),
+            is_exam=att.is_exam,
+            answers_released=att.answers_released,
         ))
 
     # 5. Build synchronized weekly timetable schedule for the current week only (Mon-Sun);
@@ -395,7 +366,7 @@ def get_teacher_notifications(
     items: List[TeacherNotificationItem] = []
     service = AttemptService(db)
     # ponytail: still loads every scoped attempt once per request; switch to SQL aggregates if slow.
-    attempts = service.list_attempts(current_user=current_user)
+    attempts = service.list_attempts(current_user=current_user, is_finished=True)
     stats = service.get_grading_dashboard(current_user, attempts)
     if stats.pending_grading_count:
         items.append(TeacherNotificationItem(
@@ -403,8 +374,7 @@ def get_teacher_notifications(
             content=f"{stats.pending_grading_count} submission(s) need grading.",
             link="/teacher/grading?status=pending_grading"
         ))
-    recent = [a for a in attempts
-              if a.is_finished and a.score is None and a.status != "approved"]
+    recent = [a for a in attempts if AttemptService.resolve_attempt_status(a) == "pending_grading"]
     recent.sort(key=lambda a: a.end_time or a.start_time or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
     for a in recent[:5]:
         when = a.end_time or a.start_time

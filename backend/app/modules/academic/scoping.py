@@ -11,6 +11,7 @@ from uuid import UUID
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.modules.auth.access_policy import is_teacher
 from models.models import User, Role, Class, StudentClass, TeacherSubject
 
 logger = logging.getLogger("academic_scoping")
@@ -26,13 +27,13 @@ def get_accessible_class_ids(db: Session, user: User, role_name: str) -> Optiona
     """
     Get the list of class_ids accessible to the user based on their role:
     - Admin: Returns None (unrestricted access to all classes).
-    - Teacher: Returns class_ids where homeroom_teacher_id == user_id or TeacherSubject.teacher_id == user_id.
-    - Student: Returns class_ids where StudentClass.student_id == user_id.
+    - Teacher/HomeroomTeacher/head_teacher: Returns active class_ids where homeroom_teacher_id == user_id or TeacherSubject.teacher_id == user_id.
+    - Student: Returns active class_ids where StudentClass.student_id == user_id.
     """
-    if role_name == "Admin":
+    if (role_name or "").lower() == "admin":
         return None
 
-    if role_name == "Teacher":
+    if is_teacher(role_name):
         # 1. Homeroom classes
         homeroom_class_ids = [
             c.class_id for c in db.query(Class.class_id).filter(
@@ -40,21 +41,27 @@ def get_accessible_class_ids(db: Session, user: User, role_name: str) -> Optiona
                 Class.status != 'DELETED'
             ).all()
         ]
-        # 2. Teaching assigned classes
+        # 2. Teaching assigned classes (only non-deleted classes)
         assigned_class_ids = [
-            ts.class_id for ts in db.query(TeacherSubject.class_id).filter(
+            ts.class_id for ts in db.query(TeacherSubject.class_id)
+            .join(Class, Class.class_id == TeacherSubject.class_id)
+            .filter(
                 TeacherSubject.teacher_id == user.user_id,
-                TeacherSubject.status != 'DELETED'
+                TeacherSubject.status != 'DELETED',
+                Class.status != 'DELETED',
             ).all()
         ]
         accessible = list(set(homeroom_class_ids + assigned_class_ids))
         return accessible
 
-    if role_name == "Student":
+    if (role_name or "").lower() == "student":
         enrolled_class_ids = [
-            sc.class_id for sc in db.query(StudentClass.class_id).filter(
+            sc.class_id for sc in db.query(StudentClass.class_id)
+            .join(Class, Class.class_id == StudentClass.class_id)
+            .filter(
                 StudentClass.student_id == user.user_id,
-                StudentClass.status != 'DELETED'
+                StudentClass.status != 'DELETED',
+                Class.status != 'DELETED',
             ).all()
         ]
         return enrolled_class_ids

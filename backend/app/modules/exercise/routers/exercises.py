@@ -361,17 +361,46 @@ def import_questions(
     every other user). IMPORT_SEMAPHORE bounds how many imports run at once.
     """
     _enforce_guest_import_limit(exercise_service.db, current_user)
-    with IMPORT_SEMAPHORE:
-        return _import_questions_impl(
-            exercise_id=exercise_id,
-            question_file=question_file,
-            answer_file=answer_file,
-            test_code=test_code,
-            exercise_service=exercise_service,
-            question_service=question_service,
-            current_user=current_user,
-            response=response,
+    guest_job = None
+    if getattr(current_user, "is_guest", False):
+        # Record a BackgroundJob row so guest sync imports count toward GUEST_IMPORT_LIMIT.
+        from models.models import BackgroundJob
+        import uuid as _uuid
+        guest_job = BackgroundJob(
+            job_id=_uuid.uuid4(),
+            user_id=current_user.user_id,
+            kind=KIND_IMPORT,
+            status="RUNNING",
+            stage="SYNC_IMPORT",
+            progress=0,
         )
+        exercise_service.db.add(guest_job)
+        exercise_service.db.commit()
+    try:
+        with IMPORT_SEMAPHORE:
+            result = _import_questions_impl(
+                exercise_id=exercise_id,
+                question_file=question_file,
+                answer_file=answer_file,
+                test_code=test_code,
+                exercise_service=exercise_service,
+                question_service=question_service,
+                current_user=current_user,
+                response=response,
+            )
+        if guest_job is not None:
+            guest_job.status = "SUCCEEDED"
+            guest_job.progress = 100
+            exercise_service.db.commit()
+        return result
+    except Exception:
+        if guest_job is not None:
+            try:
+                guest_job.status = "FAILED"
+                exercise_service.db.commit()
+            except Exception:
+                exercise_service.db.rollback()
+        raise
 
 
 def _import_questions_impl(
@@ -658,7 +687,8 @@ def _import_questions_impl(
     ]
     if response is not None and import_warnings:
         response.headers["X-Import-Skipped-Count"] = str(len(import_warnings))
-        response.headers["X-Import-Skipped"] = json.dumps(import_warnings, ensure_ascii=False)
+        # Starlette encodes HTTP headers as latin-1; ensure_ascii=True prevents UnicodeEncodeError on Vietnamese text.
+        response.headers["X-Import-Skipped"] = json.dumps(import_warnings, ensure_ascii=True)
 
     return created_questions
 

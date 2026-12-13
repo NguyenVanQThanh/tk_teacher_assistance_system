@@ -3,8 +3,8 @@
 #              plus the student-safe sanitized "paper" of an owned attempt.
 # Created At: 2026-08-05
 # Created By: Tam Khang
-# Updated At: 2026-11-17
-# Updated By: AI Agent
+# Updated At: 2026-12-13
+# Updated By: Tam Khang
 
 import secrets
 from datetime import datetime, timezone
@@ -85,7 +85,15 @@ class AttemptService:
                 }
             )
 
-        # 3. Check if an open attempt already exists
+        # 3. Serialize concurrent start_attempt calls for the same (student, assignment) on PostgreSQL
+        if self.db.bind is not None and self.db.bind.dialect.name == "postgresql":
+            from sqlalchemy import text as sa_text
+            self.db.execute(
+                sa_text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                {"lock_key": f"attempt:{current_user.user_id}:{assignment_id}"},
+            )
+
+        # Check if an open attempt already exists
         open_attempt = self.repo.find_open_attempt(current_user.user_id, assignment_id)
         if open_attempt:
             raise HTTPException(
@@ -116,6 +124,14 @@ class AttemptService:
             Exercise.exercise_id == assignment.exercise_id,
             Exercise.status != 'DELETED'
         ).first()
+        if exercise is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={
+                    "code": "ERR-EXE-EXERCISE_NOT_FOUND",
+                    "message": "The exercise for this assignment is no longer available."
+                }
+            )
         ai_meta = (exercise.ai_metadata or {}) if exercise else {}
         is_exam = (exercise.exercise_kind == "EXAM") if exercise else False
         max_attempts = int(ai_meta.get("max_attempts", 1 if is_exam else 3))
@@ -184,14 +200,15 @@ class AttemptService:
                 }
             )
 
-        # 3b. Same window as resuming: no submission after due_at + paper duration.
-        deadline = open_attempt_deadline(assignment, getattr(assignment, "exercise", None))
+        # 3b. Enforce both assignment window (due_at + duration) and per-attempt timer (start_time + duration).
+        from app.modules.exercise.services.assignment_service import effective_attempt_deadline
+        deadline = effective_attempt_deadline(assignment, getattr(assignment, "exercise", None), attempt)
         if deadline is not None and datetime.now(timezone.utc) > deadline:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail={
                     "code": "ERR-EXE-ASSIGNMENT_EXPIRED",
-                    "message": "The submission window for this assignment has closed."
+                    "message": "The submission window or time limit for this attempt has expired."
                 }
             )
 
@@ -239,7 +256,7 @@ class AttemptService:
                 )
             # If user is not the attempt owner, check if user is teacher/admin with class access
             assignment = self.assignment_repo.get_by_id(attempt.assignment_id)
-            if not assignment:
+            if not assignment or assignment.owner_student_id is not None:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail={
@@ -250,6 +267,51 @@ class AttemptService:
             check_class_access(self.db, current_user, assignment.class_id)
 
         return attempt
+
+    def get_attempt_exercise(self, attempt_id: UUID, current_user: User) -> Exercise:
+        """Retrieve the exercise with active questions and answer options for grading an attempt.
+
+        Restricted to non-student callers who pass attempt RBAC (teacher with class access or admin),
+        so teachers can grade submissions even when another teacher authored the exercise.
+        """
+        if (get_user_role_name(self.db, current_user) or "").lower() == "student":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "ERR-EXE-ATTEMPT_ACCESS_DENIED",
+                    "message": "Students cannot access the grading answer key for an attempt."
+                }
+            )
+
+        attempt = self.get_attempt(attempt_id, current_user)
+        assignment = self.assignment_repo.get_by_id(attempt.assignment_id, include_deleted=True)
+        if not assignment:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={
+                    "code": "ERR-EXE-ASSIGNMENT_NOT_FOUND",
+                    "message": "Associated assignment record not found."
+                }
+            )
+
+        from app.modules.exercise.repository import ExerciseRepository
+        from app.modules.exercise.services.question_order import question_sort_key
+
+        exercise = ExerciseRepository(self.db).get_by_id(assignment.exercise_id, include_deleted=True)
+        if not exercise:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={
+                    "code": "ERR-EXE-EXERCISE_NOT_FOUND",
+                    "message": "Exercise not found."
+                }
+            )
+
+        exercise.questions = sorted(
+            (q for q in (exercise.questions or []) if q.status != "DELETED"),
+            key=question_sort_key
+        )
+        return exercise
 
     @staticmethod
     def redact_for_owner(attempt: StudentExerciseAttempt, current_user: User) -> AttemptOut:
@@ -350,14 +412,17 @@ class AttemptService:
         """List attempts with RBAC data scoping for Teacher / Student / Admin."""
         role_name = get_user_role_name(self.db, current_user)
 
-        if role_name == "Student":
+        role_lower = (role_name or "").lower()
+        from app.modules.auth.access_policy import is_teacher
+
+        if role_lower == "student":
             attempts = self.repo.list_attempts(
                 student_id=current_user.user_id,
                 assignment_id=assignment_id,
                 is_finished=is_finished,
                 search=search
             )
-        elif role_name == "Teacher":
+        elif is_teacher(role_name):
             accessible_class_ids = get_accessible_class_ids(self.db, current_user, role_name) or []
             if class_id:
                 if class_id not in accessible_class_ids:
@@ -377,18 +442,23 @@ class AttemptService:
                 assignment_id=assignment_id,
                 student_id=student_id,
                 is_finished=is_finished,
-                search=search
+                search=search,
+                exclude_personal=True
             )
-        else:
-            # Admin: unrestricted
+        elif role_lower == "admin":
+            # Admin: unrestricted classes, but exclude personal student AI self-practice assignments
             target_class_ids = [class_id] if class_id else None
             attempts = self.repo.list_attempts(
                 class_ids=target_class_ids,
                 assignment_id=assignment_id,
                 student_id=student_id,
                 is_finished=is_finished,
-                search=search
+                search=search,
+                exclude_personal=True
             )
+        else:
+            # Fail-closed for any unknown/unprivileged role
+            return []
 
         subject_names = {sid: name for sid, name in self.db.query(Subject.subject_id, Subject.subject_name).all()}
         items: List[AttemptListItemOut] = []
@@ -456,8 +526,31 @@ class AttemptService:
                 }
             )
 
-        # Enforce class access scoping for Teacher
-        check_class_access(self.db, current_user, assignment.class_id)
+        # Enforce class + subject ownership scoping for non-Admin graders
+        role_name = get_user_role_name(self.db, current_user)
+        if (role_name or "").lower() != "admin":
+            check_class_access(self.db, current_user, assignment.class_id, role_name=role_name)
+            if assignment.assigned_by != current_user.user_id:
+                from models.models import TeacherSubject
+                ex_obj = getattr(assignment, "exercise", None)
+                ex_subject_id = ex_obj.subject_id if ex_obj else None
+                teaches_subject = (
+                    ex_subject_id is not None
+                    and self.db.query(TeacherSubject).filter(
+                        TeacherSubject.teacher_id == current_user.user_id,
+                        TeacherSubject.class_id == assignment.class_id,
+                        TeacherSubject.subject_id == ex_subject_id,
+                        TeacherSubject.status == "ACTIVE",
+                    ).first() is not None
+                )
+                if not teaches_subject:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail={
+                            "code": "ERR-EXE-GRADE_FORBIDDEN",
+                            "message": "You can only grade attempts for assignments you created or subjects you teach in this class."
+                        }
+                    )
 
         detailed_results = payload.detailed_results
         if payload.manual_marks:
@@ -534,29 +627,34 @@ class AttemptService:
         regraded = grader.regrade_exercise(exercise_id)
         return {"updated_questions": updated, "regraded_attempts": regraded}
 
+    @staticmethod
+    def resolve_attempt_status(attempt: Any) -> str:
+        """Resolve grading lifecycle status using the same rule across dashboard and grading pages."""
+        known_statuses = ("pending_grading", "pending_review", "approved")
+        st = getattr(attempt, "status", None)
+        if st in known_statuses:
+            return st
+        return "approved" if getattr(attempt, "score", None) is not None else "pending_grading"
+
     def get_grading_dashboard(
         self, current_user: User, attempts: Optional[List[AttemptListItemOut]] = None
     ) -> "GradingDashboardOut":
         """Compute aggregate metrics and breakdown statistics for grading dashboard.
-        Callers that already hold the scoped attempt list pass it to avoid a second load."""
+        Callers that already hold the scoped attempt list pass it to avoid a second load.
+        Only finished (submitted) attempts are included in grading metrics.
+        """
         from app.modules.exercise.schemas import (
             GradingDashboardOut, GradingScoreDistribution, GradingClassSummary
         )
 
         if attempts is None:
-            attempts = self.list_attempts(current_user=current_user)
+            attempts = self.list_attempts(current_user=current_user, is_finished=True)
+        else:
+            attempts = [a for a in attempts if getattr(a, "is_finished", False)]
 
         total_submissions = len(attempts)
-        known_statuses = ("pending_grading", "pending_review", "approved")
 
-        def resolve_status(a) -> str:
-            # Same rule as the Grading page: trust lifecycle status, otherwise infer from score
-            st = getattr(a, 'status', None)
-            if st in known_statuses:
-                return st
-            return 'approved' if a.score is not None else 'pending_grading'
-
-        resolved = [resolve_status(a) for a in attempts]
+        resolved = [self.resolve_attempt_status(a) for a in attempts]
         pending_grading_count = resolved.count('pending_grading')
         pending_review_count = resolved.count('pending_review')
         graded_count = resolved.count('approved')

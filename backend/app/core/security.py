@@ -25,8 +25,16 @@ def _patched_hashpw(password, salt):
     return _original_hashpw(password, salt)
 bcrypt.hashpw = _patched_hashpw
 
-# Configuration
-SECRET_KEY = os.environ.get("SECRET_KEY", "super-secret-key-for-local-development-change-in-prod")
+# Configuration: fail fast in production/staging if SECRET_KEY is missing or weak.
+_raw_secret = os.environ.get("SECRET_KEY", "").strip()
+_app_env = os.environ.get("APP_ENV", "development").strip().lower()
+if not _raw_secret:
+    if _app_env in ("production", "prod", "staging"):
+        raise RuntimeError("SECRET_KEY environment variable must be set in production/staging.")
+    _raw_secret = "dev-only-insecure-secret-key-do-not-use-in-prod"
+elif _app_env in ("production", "prod", "staging") and len(_raw_secret) < 32:
+    raise RuntimeError("SECRET_KEY must be at least 32 characters in production/staging.")
+SECRET_KEY = _raw_secret
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.environ.get("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
 

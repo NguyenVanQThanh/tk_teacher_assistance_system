@@ -289,7 +289,19 @@ class AdminUserService:
         if target_role:
             updates["role_id"] = target_role.role_id
         if payload.status is not None:
-            updates["status"] = payload.status.upper()
+            valid_statuses = {"ACTIVE", "INACTIVE", "SUSPENDED", "DELETED"}
+            normalized_status = payload.status.strip().upper()
+            if normalized_status not in valid_statuses:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail={"code": "ERR-ADMIN-INVALID_STATUS", "message": f"Status must be one of: {', '.join(sorted(valid_statuses))}"}
+                )
+            if normalized_status != "ACTIVE" and cls._is_admin_user(db, user):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={"code": "ERR-ADMIN-ADMIN_DELETE_LOCKED", "message": "Admin accounts cannot be deleted or deactivated."},
+                )
+            updates["status"] = normalized_status
 
         AdminUserRepository.update_user(db, user, updates)
 
@@ -322,15 +334,15 @@ class AdminUserService:
 
         valid_statuses = {"ACTIVE", "INACTIVE", "SUSPENDED", "DELETED"}
         normalized = new_status.strip().upper()
-        if normalized == "DELETED" and cls._is_admin_user(db, user):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail={"code": "ERR-ADMIN-ADMIN_DELETE_LOCKED", "message": "Admin accounts cannot be deleted."},
-            )
         if normalized not in valid_statuses:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail={"code": "ERR-ADMIN-INVALID_STATUS", "message": f"Status must be one of: {', '.join(valid_statuses)}"}
+                detail={"code": "ERR-ADMIN-INVALID_STATUS", "message": f"Status must be one of: {', '.join(sorted(valid_statuses))}"}
+            )
+        if normalized != "ACTIVE" and cls._is_admin_user(db, user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"code": "ERR-ADMIN-ADMIN_DELETE_LOCKED", "message": "Admin accounts cannot be deleted or deactivated."},
             )
 
         if normalized in ("SUSPENDED", "INACTIVE") and user.status != normalized:

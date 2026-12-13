@@ -2,8 +2,8 @@
 # Description: API Router for StudentExerciseAttempt endpoints (F-EXE-03).
 # Created At: 2026-08-05
 # Created By: Tam Khang
-# Updated At: 2026-11-12
-# Updated By: AI Agent
+# Updated At: 2026-12-13
+# Updated By: Tam Khang
 
 from typing import List, Optional
 from uuid import UUID
@@ -16,7 +16,7 @@ from app.modules.auth.dependencies import require_perm, get_current_user
 from app.modules.exercise.schemas import (
     AttemptStartOut, AttemptSubmitRequest, AttemptOut, AttemptListItemOut,
     AttemptGradeUpdateRequest, GradingDashboardOut, AnswerKeyUpdateRequest, RegradeOut,
-    AssignmentResultSummaryOut, AssignmentTakingOut
+    AssignmentResultSummaryOut, AssignmentTakingOut, ExerciseOut
 )
 from app.modules.exercise.services.attempt_service import AttemptService
 from app.modules.exercise.services.assignment_service import AssignmentService
@@ -177,6 +177,23 @@ def get_attempt_paper(
     student. Only the attempt owner may access it. Requires EXE_ATTEMPT_SUBMIT permission.
     """
     return service.get_attempt_paper(attempt_id, current_user)
+
+
+@router.get(
+    "/api/v1/attempts/{attempt_id}/exercise",
+    response_model=ExerciseOut,
+    dependencies=[Depends(require_perm("EXE_ATTEMPT_VIEW"))]
+)
+def get_attempt_exercise(
+    attempt_id: UUID,
+    service: AttemptService = Depends(get_attempt_service),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    Retrieve the full exercise (questions and answer options) for an attempt during teacher/admin grading.
+    Requires EXE_ATTEMPT_VIEW permission and non-student role with class access.
+    """
+    return service.get_attempt_exercise(attempt_id, current_user)
 
 
 @router.get(

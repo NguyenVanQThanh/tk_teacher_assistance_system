@@ -436,12 +436,41 @@ class DocumentIngestService:
                 db.close()
 
     @staticmethod
+    def recover_stale_processing(session_factory: Optional[Callable] = None) -> int:
+        """Reset documents left in PROCESSING after an unexpected process crash/restart."""
+        if session_factory is None:
+            from app.core.database import SessionLocal as session_factory
+        db = session_factory()
+        try:
+            res = db.execute(
+                text(
+                    "UPDATE documents SET ingest_status = 'FAILED', "
+                    "ingest_error = 'Interrupted by server restart; please retry ingestion.' "
+                    "WHERE ingest_status = 'PROCESSING'"
+                )
+            )
+            db.commit()
+            count = res.rowcount or 0
+            if count:
+                logger.warning("Recovered %d stale PROCESSING documents back to FAILED on startup", count)
+            return count
+        except Exception:
+            db.rollback()
+            return 0
+        finally:
+            db.close()
+
+    @staticmethod
     def _run(db, document_id) -> None:
         row = db.execute(
-            text("SELECT file_url, file_type, uploaded_by, title FROM documents WHERE document_id = :id"), {"id": str(document_id)}
+            text("SELECT file_url, file_type, uploaded_by, title, status FROM documents WHERE document_id = :id"),
+            {"id": str(document_id)},
         ).first()
         if row is None:
             logger.error("Ingest skipped, document not found: %s", document_id)
+            return
+        if (row[4] or "").upper() == "DELETED":
+            logger.info("Ingest skipped, document is soft-deleted: %s", document_id)
             return
         DocumentIngestService._set_status(db, document_id, "PROCESSING")
         try:
@@ -470,9 +499,13 @@ class DocumentIngestService:
             if len(vectors) != len(chunks):
                 raise RuntimeError("Embedding count does not match chunk count.")
 
-            # Idempotent: soft-delete previous chunks, never hard delete.
+            # Idempotent: mark superseded chunks as SUPERSEDED (not DELETED) so a later
+            # document delete+restore only reactivates the latest version's chunks.
             db.execute(
-                text("UPDATE document_chunks SET status = 'DELETED' WHERE document_id = :id AND status <> 'DELETED'"),
+                text(
+                    "UPDATE document_chunks SET status = 'SUPERSEDED' "
+                    "WHERE document_id = :id AND status = 'ACTIVE'"
+                ),
                 {"id": str(document_id)},
             )
             # Bulk insert in batches: one DB round-trip per 100 chunks instead of

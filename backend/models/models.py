@@ -226,7 +226,7 @@ class Exercise(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
-    questions = relationship("Question", back_populates="exercise", cascade="all, delete-orphan")
+    questions = relationship("Question", back_populates="exercise")
 
     @property
     def answers_released(self) -> bool:
@@ -260,7 +260,11 @@ class Question(Base):
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     exercise = relationship("Exercise", back_populates="questions")
-    answer_options = relationship("AnswerOption", back_populates="question", cascade="all, delete-orphan")
+    answer_options = relationship(
+        "AnswerOption",
+        back_populates="question",
+        primaryjoin="and_(Question.question_id == AnswerOption.question_id, AnswerOption.status != 'DELETED')",
+    )
 
 
 class AnswerOption(Base):
@@ -271,6 +275,7 @@ class AnswerOption(Base):
     content = Column(Text, nullable=False)
     is_correct = Column(Boolean, default=False)
     display_order = Column(Integer, default=0)
+    status = Column(String(20), default='ACTIVE', server_default='ACTIVE', nullable=False)
 
     question = relationship("Question", back_populates="answer_options")
 

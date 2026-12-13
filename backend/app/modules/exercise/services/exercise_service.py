@@ -143,7 +143,37 @@ class ExerciseService:
         return exercise
 
     def delete_exercise(self, current_user: User, exercise_id: UUID) -> None:
+        from models.models import ClassAssignment, StudentExerciseAttempt
         exercise = self.get_exercise_for_write(current_user, exercise_id)
+        active_assignments = (
+            self.db.query(ClassAssignment)
+            .filter(
+                ClassAssignment.exercise_id == exercise.exercise_id,
+                ClassAssignment.status != "DELETED",
+            )
+            .all()
+        )
+        if active_assignments:
+            active_ids = [a.assignment_id for a in active_assignments]
+            has_attempts = (
+                self.db.query(StudentExerciseAttempt.attempt_id)
+                .filter(
+                    StudentExerciseAttempt.assignment_id.in_(active_ids),
+                    StudentExerciseAttempt.status != "DELETED",
+                )
+                .first()
+                is not None
+            )
+            if has_attempts:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "ERR-EXE-HAS_ATTEMPTS",
+                        "message": "Cannot delete an exercise that already has student attempts."
+                    }
+                )
+            for a in active_assignments:
+                a.status = "DELETED"
         self.repo.soft_delete(exercise)
 
     def restore_exercise(self, current_user: User, exercise_id: UUID) -> Exercise:

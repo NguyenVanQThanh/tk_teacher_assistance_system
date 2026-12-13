@@ -178,6 +178,7 @@ def get_student_dashboard(
         or_(ClassAssignment.class_id.in_(class_ids),
             ClassAssignment.owner_student_id == current_user.user_id),
         ClassAssignment.status != "DELETED",
+        Exercise.status != "DELETED",
         # Hide other students' personal AI assignments
         or_(ClassAssignment.owner_student_id.is_(None),
             ClassAssignment.owner_student_id == current_user.user_id)

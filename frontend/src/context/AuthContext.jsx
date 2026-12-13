@@ -39,6 +39,13 @@ export function AuthProvider({ children }) {
     }
 
     verifyAuth();
+
+    const handleUnauthorized = () => {
+      setToken(null);
+      setUser(null);
+    };
+    window.addEventListener('auth:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('auth:unauthorized', handleUnauthorized);
   }, []);
 
   const login = async (phoneOrEmail, password) => {

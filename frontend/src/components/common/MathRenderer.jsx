@@ -51,8 +51,35 @@ function renderKatex(mathStr, displayMode = false) {
       output: 'htmlAndMathml',
     });
   } catch {
-    return clean;
+    return escapeHtml(clean);
   }
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function splitUnderline(text) {
+  const parts = [];
+  const regex = /<u>([\s\S]*?)<\/u>/gi;
+  let lastIndex = 0;
+  let match;
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push({ type: 'text', value: text.slice(lastIndex, match.index) });
+    }
+    parts.push({ type: 'u', value: match[1] });
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    parts.push({ type: 'text', value: text.slice(lastIndex) });
+  }
+  return parts;
 }
 
 
@@ -91,8 +118,8 @@ export default function MathRenderer({ text, className = '' }) {
       }
     }
 
-    // Markdown tables inside the text render as real tables (cells call back into MathRenderer)
-    if (text.includes('|') && text.includes('---')) {
+    // Markdown tables inside the text render as real tables (including pipe tables without '---')
+    if (text.includes('|')) {
       const blocks = splitTableBlocks(text);
       if (blocks.some((b) => b.type === 'table')) {
         return blocks.map((b, i) => (b.type === 'table'

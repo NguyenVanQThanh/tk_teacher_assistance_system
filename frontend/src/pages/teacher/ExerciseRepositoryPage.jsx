@@ -119,6 +119,12 @@ export default function ExerciseRepositoryPage() {
       if (searchQuery && searchQuery.trim()) {
         params.search = searchQuery.trim();
       }
+      if (selectedGrade && selectedGrade !== 'all') {
+        params.grade = selectedGrade;
+      }
+      if (selectedType && selectedType !== 'all') {
+        params.type = selectedType;
+      }
 
       const res = await exercisesApi.getExercises(params);
 
@@ -188,13 +194,23 @@ export default function ExerciseRepositoryPage() {
         };
       });
 
-      setExercises(enriched);
+      const filteredEnriched = enriched.filter((item) => {
+        if (selectedGrade && selectedGrade !== 'all' && String(item.grade) !== String(selectedGrade)) {
+          return false;
+        }
+        if (selectedType && selectedType !== 'all' && item.type !== selectedType) {
+          return false;
+        }
+        return true;
+      });
+
+      setExercises(filteredEnriched);
     } catch (err) {
       setError(getErrorMessage(err, 'Không thể tải danh sách bài tập.'));
     } finally {
       setLoading(false);
     }
-  }, [searchQuery, subjectsList]);
+  }, [searchQuery, selectedGrade, selectedType, subjectsList]);
 
   // Initial and reactive load on filter change
   useEffect(() => {
@@ -387,16 +403,25 @@ export default function ExerciseRepositoryPage() {
                   <ChevronLeft size={16} />
                 </button>
 
-                {Array.from({ length: totalCalculatedPages }, (_, idx) => idx + 1).map((pageNum) => (
-                  <button 
-                    key={pageNum}
-                    type="button" 
-                    className={`pagination-btn page-num-btn ${currentPage === pageNum ? 'active' : ''}`}
-                    onClick={() => handleGoToPage(pageNum)}
-                  >
-                    {pageNum}
-                  </button>
-                ))}
+                {Array.from({ length: totalCalculatedPages }, (_, idx) => idx + 1).map((pageNum) => {
+                  const isReachable =
+                    pageNum === 1 ||
+                    pageNum === currentPage ||
+                    pageNum === currentPage - 1 ||
+                    (pageNum === currentPage + 1 && hasMore && !!nextCursor) ||
+                    cursorHistory[pageNum - 1] !== undefined;
+                  return (
+                    <button
+                      key={pageNum}
+                      type="button"
+                      disabled={!isReachable}
+                      className={`pagination-btn page-num-btn ${currentPage === pageNum ? 'active' : ''}`}
+                      onClick={() => handleGoToPage(pageNum)}
+                    >
+                      {pageNum}
+                    </button>
+                  );
+                })}
 
                 <button 
                   type="button" 

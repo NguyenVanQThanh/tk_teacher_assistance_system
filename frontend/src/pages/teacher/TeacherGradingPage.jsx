@@ -2,7 +2,7 @@
 // Description: Teacher Grading & Feedback management page with submission metrics, multi-criteria filtering, submission roster table, and interactive grading modal.
 // Created At: 2026-09-01
 // Created By: Tam Khang
-// Updated At: 2026-11-11
+// Updated At: 2026-12-13
 // Updated By: Tam Khang
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
@@ -83,7 +83,7 @@ export default function TeacherGradingPage() {
     try {
       setLoading(true);
       const [attemptsRes, classesRes, subjectsRes, dashboardRes] = await Promise.allSettled([
-        attemptsApi.getAttempts(),
+        attemptsApi.getAttempts({ is_finished: true }),
         classesApi.getClasses(),
         subjectsApi.getSubjects(),
         attemptsApi.getGradingDashboard(),
@@ -271,27 +271,23 @@ export default function TeacherGradingPage() {
         await persistGrade(updatedSubmission);
       }
 
-      setSubmissions((prev) =>
-        prev.map((item) => {
-          if (item.id === updatedSubmission.id || (item.attempt_id && item.attempt_id === updatedSubmission.attempt_id)) {
-            return {
-              ...item,
-              ...updatedSubmission,
-              status: 'approved',
-              statusLabel: 'Đã duyệt'
-            };
-          }
-          if (updatedSubmission.cascadeRegrade && item.exerciseTitle === updatedSubmission.exerciseTitle) {
-            return {
-              ...item,
-              score: updatedSubmission.score !== null ? updatedSubmission.score : item.score,
-              status: 'approved',
-              statusLabel: 'Đã duyệt'
-            };
-          }
-          return item;
-        })
-      );
+      // When cascadeRegrade is true, persistGrade already called loadData() with real server-regraded scores.
+      // Never overwrite other students' scores with updatedSubmission.score.
+      if (!updatedSubmission.cascadeRegrade) {
+        setSubmissions((prev) =>
+          prev.map((item) => {
+            if (item.id === updatedSubmission.id || (item.attempt_id && item.attempt_id === updatedSubmission.attempt_id)) {
+              return {
+                ...item,
+                ...updatedSubmission,
+                status: 'approved',
+                statusLabel: 'Đã duyệt'
+              };
+            }
+            return item;
+          })
+        );
+      }
 
       if (updatedSubmission.cascadeRegrade) {
         setToastMessage(`Đã lưu đáp án mới và tự động cập nhật điểm số cho tất cả bài làm của đề "${updatedSubmission.exerciseTitle}".`);
@@ -299,7 +295,7 @@ export default function TeacherGradingPage() {
         setToastMessage(`Đã hoàn tất chấm điểm bài nộp của học sinh ${updatedSubmission.studentName} (${updatedSubmission.score} điểm).`);
       }
     } catch (err) {
-      setToastMessage('Không thể lưu điểm trên máy chủ. Đã lưu tạm bộ nhớ.');
+      setToastMessage('Không thể lưu điểm trên máy chủ. Vui lòng thử lại.');
     }
     setTimeout(() => setToastMessage(null), 4000);
   };
@@ -312,28 +308,25 @@ export default function TeacherGradingPage() {
       }
     } catch (err) {
       console.error(err);
+      setToastMessage('Không thể lưu điểm trên máy chủ. Vui lòng thử lại.');
+      setTimeout(() => setToastMessage(null), 4000);
+      return;
     }
 
     setSubmissions((prev) => {
-      const nextSubmissions = prev.map((item) => {
-        if (item.id === updatedSubmission.id || (item.attempt_id && item.attempt_id === updatedSubmission.attempt_id)) {
-          return {
-            ...item,
-            ...updatedSubmission,
-            status: 'approved',
-            statusLabel: 'Đã duyệt'
-          };
-        }
-        if (updatedSubmission.cascadeRegrade && item.exerciseTitle === updatedSubmission.exerciseTitle) {
-          return {
-            ...item,
-            score: updatedSubmission.score !== null ? updatedSubmission.score : item.score,
-            status: 'approved',
-            statusLabel: 'Đã duyệt'
-          };
-        }
-        return item;
-      });
+      const nextSubmissions = updatedSubmission.cascadeRegrade
+        ? prev
+        : prev.map((item) => {
+            if (item.id === updatedSubmission.id || (item.attempt_id && item.attempt_id === updatedSubmission.attempt_id)) {
+              return {
+                ...item,
+                ...updatedSubmission,
+                status: 'approved',
+                statusLabel: 'Đã duyệt'
+              };
+            }
+            return item;
+          });
 
       const remainingPending = nextSubmissions.filter(
         (s) => (s.status === 'pending_grading' || s.status === 'pending_review') && s.id !== updatedSubmission.id && s.attempt_id !== updatedSubmission.attempt_id

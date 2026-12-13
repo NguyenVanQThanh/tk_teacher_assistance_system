@@ -21,7 +21,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.modules.admin.routers.users import require_admin_privilege
+from app.modules.admin.routers.users import require_admin_manage
 from app.modules.admin.state_store import get_latest_state, record_audit_event, upsert_state
 from app.modules.auth.dependencies import get_current_user
 from app.modules.auth.services.permission_service import PermissionService
@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/api/v1/admin/roles",
     tags=["admin-roles"],
-    dependencies=[Depends(require_admin_privilege)],
+    dependencies=[Depends(require_admin_manage)],
 )
 
 UI_PERMISSION_DEFS: List[Dict[str, str]] = [
@@ -270,6 +270,45 @@ def _ensure_seeded(db: Session) -> Dict[str, Permission]:
         upsert_state(db, "__UI_ROLES_SEEDED__", {"seeded": True}, actor_name="System")
         if created_any_role_perm:
             PermissionService.invalidate_role_cache()
+
+    # 4. Ensure built-in non-core roles (head_teacher, academic_staff) always retain baseline API permissions
+    baseline_role_perms = {
+        "head_teacher": [
+            "AUTH_ME_VIEW", "AUTH_PASSWORD_CHANGE",
+            "ACAD_CLASS_VIEW", "ACAD_SUBJECT_VIEW", "ACAD_ENROLL_VIEW", "ACAD_TEACHER_VIEW",
+            "EXE_VIEW", "EXE_CREATE", "EXE_UPDATE", "EXE_DELETE",
+            "EXE_ASSIGN_CREATE", "EXE_ASSIGN_VIEW", "EXE_ATTEMPT_VIEW", "EXE_ATTEMPT_GRADE",
+        ],
+        "academic_staff": [
+            "AUTH_ME_VIEW", "AUTH_PASSWORD_CHANGE",
+            "ACAD_CLASS_VIEW", "ACAD_CLASS_CREATE", "ACAD_CLASS_UPDATE",
+            "ACAD_SUBJECT_VIEW", "ACAD_ENROLL_VIEW", "ACAD_ENROLL_MANAGE",
+            "ACAD_TEACHER_VIEW", "ACAD_TEACHER_ASSIGN",
+        ],
+    }
+    baseline_added = False
+    all_needed_codes = {c for codes in baseline_role_perms.values() for c in codes}
+    api_perm_map = {
+        p.permission_code: p
+        for p in db.query(Permission).filter(Permission.permission_code.in_(all_needed_codes)).all()
+    }
+    for r_key, codes in baseline_role_perms.items():
+        role_obj = role_by_db_lower.get(r_key)
+        if not role_obj:
+            continue
+        existing_ids = {
+            rp.permission_id
+            for rp in db.query(RolePermission).filter(RolePermission.role_id == role_obj.role_id).all()
+        }
+        for code in codes:
+            p_obj = api_perm_map.get(code)
+            if p_obj and p_obj.permission_id not in existing_ids:
+                db.add(RolePermission(role_id=role_obj.role_id, permission_id=p_obj.permission_id))
+                existing_ids.add(p_obj.permission_id)
+                baseline_added = True
+    if baseline_added:
+        db.commit()
+        PermissionService.invalidate_role_cache()
 
     return perm_map
 
@@ -698,7 +737,14 @@ def assign_user_to_role(
         )
 
     target_user.role_id = role.role_id
-    db.commit()
+    try:
+        db.commit()
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"code": "ERR-ADMIN-INVALID_AGE_FOR_ROLE", "message": str(exc)},
+        )
     db.refresh(target_user)
 
     record_audit_event(

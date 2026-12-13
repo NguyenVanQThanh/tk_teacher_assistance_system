@@ -93,9 +93,19 @@ class AuthService:
                 }
             )
 
-        # 5. Check user status
-        if user.status == "Blocked":
-            logger.warning("Domain Event: EVT-AUTH-LOGIN_FAILED - Blocked user attempted login: %s", user.user_id)
+        # 5. Check user status (case-insensitive allow-list: only ACTIVE may authenticate)
+        st = (user.status or "").strip().upper()
+        if st == "DELETED":
+            logger.warning("Domain Event: EVT-AUTH-LOGIN_FAILED - Deleted user attempted login: %s", user.user_id)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={
+                    "code": "ERR-AUTH-INVALID_CREDENTIALS",
+                    "message": "Incorrect username or password."
+                }
+            )
+        if st in ("BLOCKED", "SUSPENDED"):
+            logger.warning("Domain Event: EVT-AUTH-LOGIN_FAILED - Blocked/suspended user attempted login: %s", user.user_id)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail={
@@ -103,7 +113,7 @@ class AuthService:
                     "message": "Your account has been blocked."
                 }
             )
-        elif user.status == "Inactive":
+        if st != "ACTIVE":
             logger.warning("Domain Event: EVT-AUTH-LOGIN_FAILED - Inactive user attempted login: %s", user.user_id)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

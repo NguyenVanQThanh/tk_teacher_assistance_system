@@ -214,12 +214,47 @@ def update_profile(
     """
     Update personal profile information for current authenticated user.
     """
+    if current_user.is_guest:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "ERR-AUTH-GUEST_FORBIDDEN",
+                "message": "Guest accounts cannot modify profile details."
+            }
+        )
     if payload.full_name:
         current_user.full_name = payload.full_name  # already NFC-normalized by the schema
     if payload.email is not None:
-        current_user.email = payload.email.strip() if payload.email else None
+        normalized_email = payload.email.strip() if payload.email else None
+        if normalized_email:
+            existing_email = db.query(User).filter(
+                User.email == normalized_email,
+                User.user_id != current_user.user_id
+            ).first()
+            if existing_email:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "ERR-AUTH-DUPLICATE_FIELD",
+                        "message": "Email is already in use by another account."
+                    }
+                )
+        current_user.email = normalized_email
     if payload.phone:
-        current_user.phone = payload.phone.strip()
+        normalized_phone = payload.phone.strip()
+        existing_phone = db.query(User).filter(
+            User.phone == normalized_phone,
+            User.user_id != current_user.user_id
+        ).first()
+        if existing_phone:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "ERR-AUTH-DUPLICATE_FIELD",
+                    "message": "Phone number is already in use by another account."
+                }
+            )
+        current_user.phone = normalized_phone
     
     db.commit()
     db.refresh(current_user)
@@ -256,17 +291,10 @@ def register(request_data: RegisterRequest, db: Session = Depends(get_db)):
     """
     Register a new user.
     """
-    try:
-        user = AuthService.create_user(
-            db=db,
-            full_name=request_data.full_name,
-            phone=request_data.phone,
-            password_plain=request_data.password
-        )
-    except HTTPException as e:
-        # If email/phone already exists, record it
-        if isinstance(e.detail, dict) and e.detail.get("code") == "ERR-AUTH-DUPLICATE_FIELD":
-            record_login_failure(request_data.phone)
-        raise e
-
+    user = AuthService.create_user(
+        db=db,
+        full_name=request_data.full_name,
+        phone=request_data.phone,
+        password_plain=request_data.password
+    )
     return {"status": "ok"}

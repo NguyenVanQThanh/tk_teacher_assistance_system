@@ -2,8 +2,8 @@
 // Description: Interactive grading and feedback modal with question result overrides, warning confirmation popup on answer key changes, and automatic batch cascade regrading.
 // Created At: 2026-09-01
 // Created By: Tam Khang
-// Updated At: 2026-11-12
-// Updated By: AI Agent
+// Updated At: 2026-12-13
+// Updated By: Tam Khang
 
 import React, { useState, useEffect } from 'react';
 import { 
@@ -97,7 +97,10 @@ export default function GradingFeedbackModal({
 
         const targetExerciseId = submission.exercise_id || attData?.exercise_id;
         let exData = null;
-        if (targetExerciseId) {
+        if (submission.attempt_id) {
+          exData = await attemptsApi.getAttemptExercise(submission.attempt_id).catch(() => null);
+        }
+        if (!exData && targetExerciseId) {
           exData = await exercisesApi.getExerciseDetail(targetExerciseId).catch(() => null);
         }
 

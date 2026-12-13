@@ -2,8 +2,8 @@
 // Description: Centralized Axios API client configuration with token management, academic, assignment, admin, and schedule service APIs.
 // Created At: 2026-08-30
 // Created By: Tam Khang
-// Updated At: 2026-11-15
-// Updated By: AI Agent
+// Updated At: 2026-12-13
+// Updated By: Tam Khang
 
 import axios from 'axios';
 import { getErrorMessage } from '../utils/errorMessages';
@@ -32,8 +32,12 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response && error.response.status === 401) {
-      localStorage.removeItem('access_token');
-      localStorage.removeItem('user_info');
+      const reqUrl = error.config?.url || '';
+      if (!reqUrl.includes('/auth/login')) {
+        localStorage.removeItem('access_token');
+        localStorage.removeItem('user_info');
+        window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+      }
     }
     // Guest quota exhausted: let the guest usage badge show a banner (any caller, any screen).
     const code = error.response?.data?.detail?.code;
@@ -385,6 +389,10 @@ export const attemptsApi = {
   },
   getAttemptDetail: async (attemptId) => {
     const response = await api.get(`/api/v1/attempts/${attemptId}`);
+    return response.data;
+  },
+  getAttemptExercise: async (attemptId) => {
+    const response = await api.get(`/api/v1/attempts/${attemptId}/exercise`);
     return response.data;
   },
   getAttempt: async (attemptId) => {

@@ -80,7 +80,16 @@ def ensure_active_user(db: Session, user_uuid: UUID) -> User:
             }
         )
         
-    if user.status == "Blocked":
+    st = (user.status or "").strip().upper()
+    if st == "DELETED":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "code": "ERR-AUTH-INVALID_TOKEN",
+                "message": "User does not exist in the system."
+            }
+        )
+    if st in ("BLOCKED", "SUSPENDED"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={
@@ -88,7 +97,7 @@ def ensure_active_user(db: Session, user_uuid: UUID) -> User:
                 "message": "Your account has been blocked."
             }
         )
-    elif user.status == "Inactive":
+    if st != "ACTIVE":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={

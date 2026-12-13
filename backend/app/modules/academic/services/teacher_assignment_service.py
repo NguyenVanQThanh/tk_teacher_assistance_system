@@ -65,13 +65,15 @@ class TeacherAssignmentService:
                 }
             )
 
-        # 3. Validate teacher_id role Teacher + status Active
+        # 3. Validate teacher_id role Teacher (or HomeroomTeacher/head_teacher) + status Active
+        from sqlalchemy import func
+        from app.modules.auth.access_policy import TEACHER_ROLES
         valid_teacher = (
             db.query(User)
             .join(Role, User.role_id == Role.role_id)
             .filter(
                 User.user_id == teacher_id,
-                Role.name == "Teacher",
+                func.lower(Role.name).in_(TEACHER_ROLES),
                 User.status.in_(["Active", "ACTIVE"])
             )
             .first()
@@ -88,11 +90,17 @@ class TeacherAssignmentService:
                 }
             )
 
-        # 4. Validate not already assigned
-        existing = TeacherAssignmentRepository.get_assignment(
-            db, class_id=class_id, teacher_id=teacher_id, subject_id=subject_id
+        # 4. Validate not already actively assigned; reactivate if previously soft-deleted
+        existing_any = (
+            db.query(TeacherSubject)
+            .filter(
+                TeacherSubject.class_id == class_id,
+                TeacherSubject.teacher_id == teacher_id,
+                TeacherSubject.subject_id == subject_id,
+            )
+            .first()
         )
-        if existing:
+        if existing_any and existing_any.status != "DELETED":
             logger.warning(
                 "Teacher assignment failed — assignment exists for teacher %s, class %s, subject %s",
                 teacher_id, class_id, subject_id
@@ -105,7 +113,7 @@ class TeacherAssignmentService:
                 }
             )
 
-        # 5. Insert assignment record
+        # 5. Insert or reactivate assignment record
         kwargs = {}
         if status_val and status_val != "ACTIVE":
             kwargs["status"] = status_val
@@ -117,13 +125,19 @@ class TeacherAssignmentService:
                 f"Bạn được phân công dạy môn {subject.subject_name} tại lớp {cls.class_name}.",
                 "/teacher/classes",
             )
-        assignment = TeacherAssignmentRepository.create(
-            db=db,
-            class_id=class_id,
-            teacher_id=teacher_id,
-            subject_id=subject_id,
-            **kwargs
-        )
+        if existing_any:
+            existing_any.status = status_val or "ACTIVE"
+            db.commit()
+            db.refresh(existing_any)
+            assignment = existing_any
+        else:
+            assignment = TeacherAssignmentRepository.create(
+                db=db,
+                class_id=class_id,
+                teacher_id=teacher_id,
+                subject_id=subject_id,
+                **kwargs
+            )
         logger.info(
             "Domain Event: EVT-ACAD-TEACHER_ASSIGNED - class_id: %s, teacher_id: %s, subject_id: %s",
             class_id, teacher_id, subject_id

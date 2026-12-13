@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from models.models import Document, Exercise, Role, Subject, TeacherSubject, User
 
-TEACHER_ROLES = {"teacher", "homeroomteacher"}
+TEACHER_ROLES = {"teacher", "homeroomteacher", "head_teacher"}
 
 
 def _role_name(db: Session, user: User) -> str:

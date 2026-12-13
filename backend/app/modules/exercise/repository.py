@@ -2,8 +2,8 @@
 # Description: Data Access Layer (Repository) for Exercise, Question, and AnswerOption models.
 # Created At: 2026-07-31
 # Created By: Tam Khang
-# Updated At: 2026-11-13
-# Updated By: AI Agent
+# Updated At: 2026-12-13
+# Updated By: Tam Khang
 
 from typing import List, Optional, Any, Tuple, Dict
 from uuid import UUID
@@ -277,11 +277,31 @@ class QuestionRepository:
             question.image_metadata = image_metadata
         
         if answer_options is not None:
-            self.db.query(AnswerOption).filter(AnswerOption.question_id == question.question_id).delete()
+            # Update existing active AnswerOption rows in place to preserve option_id UUIDs
+            # referenced by historical StudentExerciseAttempt records, and soft-delete removed ones.
+            existing_opts = (
+                self.db.query(AnswerOption)
+                .filter(
+                    AnswerOption.question_id == question.question_id,
+                    AnswerOption.status != 'DELETED',
+                )
+                .order_by(AnswerOption.display_order.asc(), AnswerOption.option_id.asc())
+                .all()
+            )
+            for idx, new_opt in enumerate(answer_options):
+                if idx < len(existing_opts):
+                    existing = existing_opts[idx]
+                    existing.content = new_opt.content
+                    existing.is_correct = new_opt.is_correct
+                    existing.display_order = new_opt.display_order
+                    existing.status = 'ACTIVE'
+                else:
+                    new_opt.question_id = question.question_id
+                    new_opt.status = 'ACTIVE'
+                    self.db.add(new_opt)
+            for extra in existing_opts[len(answer_options):]:
+                extra.status = 'DELETED'
             self.db.flush()
-            for opt in answer_options:
-                opt.question_id = question.question_id
-                self.db.add(opt)
 
         self.db.commit()
         self.db.refresh(question)
@@ -422,11 +442,14 @@ class AttemptRepository:
         student_id: Optional[UUID] = None,
         is_finished: Optional[bool] = None,
         search: Optional[str] = None,
-        include_deleted: bool = False
+        include_deleted: bool = False,
+        exclude_personal: bool = False
     ) -> List[StudentExerciseAttempt]:
         """List attempts with joins on student, assignment, class, and exercise."""
         query = self.db.query(StudentExerciseAttempt).join(
             StudentExerciseAttempt.assignment
+        ).join(
+            ClassAssignment.exercise
         ).join(
             StudentExerciseAttempt.student
         ).options(
@@ -438,8 +461,12 @@ class AttemptRepository:
         if not include_deleted:
             query = query.filter(
                 StudentExerciseAttempt.status != 'DELETED',
-                ClassAssignment.status != 'DELETED'
+                ClassAssignment.status != 'DELETED',
+                Exercise.status != 'DELETED'
             )
+
+        if exclude_personal:
+            query = query.filter(ClassAssignment.owner_student_id.is_(None))
 
         if class_ids is not None:
             if not class_ids:

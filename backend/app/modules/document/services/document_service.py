@@ -158,10 +158,15 @@ class DocumentService:
         if size == 0 and doc.file_url:
             size = DocumentService._file_size(doc.file_url)
 
+        # Never expose raw public R2 bucket URLs in API responses; route through authenticated view endpoint.
+        exposed_file_url = doc.file_url
+        if exposed_file_url and exposed_file_url.startswith(("http://", "https://")):
+            exposed_file_url = f"/api/v1/documents/{doc.document_id}/view"
+
         return DocumentOut(
             document_id=doc.document_id,
             title=doc.title,
-            file_url=doc.file_url,
+            file_url=exposed_file_url,
             file_type=doc.file_type or "pdf",
             file_size=size,
             subject_id=doc.subject_id,
@@ -426,6 +431,11 @@ class DocumentService:
         """Restore soft-deleted document to Uploaded status (ownership verified)."""
         doc = DocumentService.get_document_by_id(db, document_id)
         DocumentService.check_document_access(db, doc, current_user, requires_ownership=True, allow_deleted=True)
+        if doc.status != "DELETED":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={"code": "ERR-DOC-NOT_DELETED", "message": "Document is not deleted."},
+            )
         doc.status = "Uploaded"
         DocumentService._sync_chunks(db, document_id, "ACTIVE")
         db.commit()

@@ -5,6 +5,7 @@
 # Updated At: 2026-11-17
 # Updated By: AI Agent
 
+import re
 from types import SimpleNamespace
 from typing import List, Tuple, Optional, Dict, Any
 from uuid import UUID
@@ -47,12 +48,11 @@ def _numeric_equal(a: str, b: str) -> bool:
 
 
 def _tf_label(opt, idx: int) -> str:
-    """Return the a-d label of a True/False statement: its 'a) ' content prefix, else its position."""
-    label = chr(ord('a') + idx)
-    for key in ['a', 'b', 'c', 'd']:
-        if opt.content.strip().lower().startswith(key):
-            return key
-    return label
+    """Return the a-d label of a True/False statement: explicit 'a) '/'a. '/'a: ' prefix, else position."""
+    m = re.match(r"^([a-dA-D])[\)\.\:]\s*", (opt.content or "").strip())
+    if m:
+        return m.group(1).lower()
+    return chr(ord('a') + idx)
 
 
 def build_answer_key(exercise) -> Dict[str, Dict[str, Any]]:

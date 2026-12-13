@@ -14,18 +14,21 @@ import asyncio
 import json
 from typing import Any, AsyncGenerator, Dict, Optional
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 
-from app.modules.auth.dependencies import require_roles
+from app.core.database import SessionLocal
+from app.modules.auth.dependencies import require_roles, resolve_user_from_token
 from app.modules.monitoring import business
 from app.modules.monitoring.collector import collector
+from models.models import Role
 
 router = APIRouter(
     prefix="/api/v1/admin/monitoring",
     tags=["admin-monitoring"],
-    dependencies=[Depends(require_roles("Admin"))],
 )
+
+_admin_only = [Depends(require_roles("Admin"))]
 
 # How often the SSE stream pushes a fresh snapshot.
 SSE_INTERVAL_SECONDS = 2.0
@@ -33,6 +36,28 @@ SSE_INTERVAL_SECONDS = 2.0
 # window_seconds=0 means "all time": traffic stats cover the whole in-memory buffer (<= 1 day),
 # business totals (AI/OCR) come from the business_events table for the full history.
 MAX_TRAFFIC_WINDOW = 86400
+
+
+def _authenticate_admin_stream(request: Request) -> None:
+    """Authenticate an SSE Admin caller using a short-lived DB session closed before streaming."""
+    auth_header = request.headers.get("authorization") or ""
+    if not auth_header.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "ERR-AUTH-INVALID_TOKEN", "message": "Missing bearer token."},
+        )
+    token = auth_header[7:].strip()
+    db = SessionLocal()
+    try:
+        user = resolve_user_from_token(token, db)
+        role = db.query(Role).filter(Role.role_id == user.role_id).first()
+        if not role or role.name.lower() != "admin":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"code": "ERR-AUTH-FORBIDDEN", "message": "You do not have permission to access this resource."},
+            )
+    finally:
+        db.close()
 
 
 def _snapshot(window: int) -> Dict[str, Any]:
@@ -44,7 +69,7 @@ def _snapshot(window: int) -> Dict[str, Any]:
     return snap
 
 
-@router.get("/summary")
+@router.get("/summary", dependencies=_admin_only)
 def get_monitoring_summary(
     window_seconds: int = Query(300, ge=0, le=86400, description="Aggregation window in seconds; 0 = all time"),
 ) -> Dict[str, Any]:
@@ -52,7 +77,7 @@ def get_monitoring_summary(
     return _snapshot(window_seconds)
 
 
-@router.get("/requests")
+@router.get("/requests", dependencies=_admin_only)
 def get_recent_requests(
     limit: int = Query(100, ge=1, le=500),
     route: Optional[str] = Query(None, description="Case-insensitive substring of route/path"),
@@ -63,7 +88,7 @@ def get_recent_requests(
     return {"requests": items, "count": len(items), "limit": limit}
 
 
-@router.get("/health")
+@router.get("/health", dependencies=_admin_only)
 def get_monitoring_health() -> Dict[str, Any]:
     """Collector health: buffer occupancy and whether DB persistence is enabled."""
     return {
@@ -74,7 +99,7 @@ def get_monitoring_health() -> Dict[str, Any]:
     }
 
 
-@router.post("/reset")
+@router.post("/reset", dependencies=_admin_only)
 def reset_monitoring() -> Dict[str, Any]:
     """Clear the in-memory buffer/pending queue (dev + tests; admin-only)."""
     collector.reset()
@@ -88,9 +113,10 @@ async def monitoring_stream(
 ) -> StreamingResponse:
     """Server-Sent Events stream: one `data: <summary json>` event every 2 seconds.
 
-    Auth is enforced by the router-level Admin dependency (Bearer header). EventSource cannot set
-    headers, so the dashboard must consume this with `fetch()` + a ReadableStream reader.
+    Authenticates with a short-lived DB session closed before streaming so the SSE connection
+    never pins a PostgreSQL connection in IDLE IN TRANSACTION.
     """
+    await asyncio.to_thread(_authenticate_admin_stream, request)
     try:
         window = int(window_seconds)
     except (TypeError, ValueError):

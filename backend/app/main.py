@@ -231,6 +231,11 @@ async def lifespan(app: FastAPI):
 
     background_jobs.start_workers()
     try:
+        from app.modules.document.services.document_ingest_service import DocumentIngestService
+        DocumentIngestService.recover_stale_processing()
+    except Exception:
+        logger.debug("Stale document ingestion recovery skipped", exc_info=True)
+    try:
         yield
     finally:
         background_jobs.stop_workers()
@@ -249,10 +254,16 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="SmartLMS API", version="1.0.0", lifespan=lifespan)
 
-# Enable CORS for Frontend communication
+# Enable CORS for Frontend communication (never combine '*' with allow_credentials=True)
+_cors_env = os.environ.get("CORS_ALLOW_ORIGINS", "").strip()
+_cors_origins = (
+    [o.strip() for o in _cors_env.split(",") if o.strip() and o.strip() != "*"]
+    if _cors_env
+    else ["http://localhost:3000", "http://127.0.0.1:3000"]
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000", "*"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

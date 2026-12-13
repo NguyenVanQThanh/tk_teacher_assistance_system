@@ -6,6 +6,7 @@
 # Updated By: AI Agent
 
 
+import re
 from uuid import UUID
 from typing import Dict, Optional, List
 from typing import Literal
@@ -87,12 +88,24 @@ class UserProfileUpdateRequest(BaseModel):
     """
     full_name: Optional[str] = Field(None, min_length=1, max_length=128)
     email: Optional[str] = Field(None, max_length=128)
-    phone: Optional[str] = Field(None, min_length=10, max_length=15)
+    phone: Optional[str] = Field(None, pattern=r"^0\d{9}$")
 
     @field_validator("full_name")
     @classmethod
     def _normalize_name(cls, v: Optional[str]) -> Optional[str]:
         return None if v is None else normalize_full_name(v, min_length=1)
+
+    @field_validator("email")
+    @classmethod
+    def _validate_email(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        stripped = v.strip()
+        if not stripped:
+            return ""
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", stripped):
+            raise ValueError("Invalid email format.")
+        return stripped
 
 class ChangePasswordRequest(BaseModel):
     """

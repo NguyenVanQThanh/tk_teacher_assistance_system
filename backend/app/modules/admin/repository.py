@@ -30,14 +30,16 @@ class AdminUserRepository:
 
     @staticmethod
     def get_user_by_phone(db: Session, phone: str, exclude_user_id: Optional[UUID] = None) -> Optional[User]:
-        query = db.query(User).filter(User.phone == phone, User.status != "DELETED")
+        # Check across all rows (including soft-deleted) because User.phone has a table-wide UNIQUE constraint.
+        query = db.query(User).filter(User.phone == phone)
         if exclude_user_id:
             query = query.filter(User.user_id != exclude_user_id)
         return query.first()
 
     @staticmethod
     def get_user_by_email(db: Session, email: str, exclude_user_id: Optional[UUID] = None) -> Optional[User]:
-        query = db.query(User).filter(func.lower(User.email) == email.lower(), User.status != "DELETED")
+        # Check across all rows (including soft-deleted) because User.email has a table-wide UNIQUE constraint.
+        query = db.query(User).filter(func.lower(User.email) == email.lower())
         if exclude_user_id:
             query = query.filter(User.user_id != exclude_user_id)
         return query.first()

@@ -54,13 +54,20 @@ export default function TeacherClassDetailPage() {
   const [deletingId, setDeletingId] = useState(null);
   const [showAssignDialog, setShowAssignDialog] = useState(false);
 
-  // Export whole-class gradebook limited to the teacher's own subject
+  // Export whole-class gradebook limited to the teacher's own subject (exact UUID or normalized name)
   const handleExportClass = async () => {
     try {
       const res = await attemptsApi.getAttempts({ class_id: classId });
-      const items = (Array.isArray(res) ? res : res?.items || []).filter(
-        (a) => !classInfo?.subjectName || getSubjectIdByName(a.subject_name || '') === getSubjectIdByName(classInfo.subjectName)
-      );
+      const rawItems = Array.isArray(res) ? res : res?.items || [];
+      const items = rawItems.filter((a) => {
+        if (classInfo?.subjectUuid && a.subject_id) {
+          return String(a.subject_id) === String(classInfo.subjectUuid);
+        }
+        if (classInfo?.subjectName) {
+          return (a.subject_name || '').trim().toLowerCase() === classInfo.subjectName.trim().toLowerCase();
+        }
+        return true;
+      });
       downloadGradebookCsv(items, `gradebook_${classInfo?.name || classId}.csv`);
     } catch (err) {
       toast.error('Không thể xuất sổ điểm.');
@@ -86,6 +93,7 @@ export default function TeacherClassDetailPage() {
       // Resolve teacher's subject for this class
       let teacherSubjName = '';
       let teacherSubjId = '';
+      let teacherSubjUuid = null;
 
       if (teacherAssignRes.status === 'fulfilled' && Array.isArray(teacherAssignRes.value) && user?.user_id) {
         const myAssign = teacherAssignRes.value.find(a => a.teacher_id === user.user_id);
@@ -94,6 +102,7 @@ export default function TeacherClassDetailPage() {
           if (foundSub) {
             teacherSubjName = foundSub.subject_name;
             teacherSubjId = getSubjectIdByName(foundSub.subject_name);
+            teacherSubjUuid = foundSub.subject_id;
           }
         }
       }
@@ -107,13 +116,14 @@ export default function TeacherClassDetailPage() {
 
       if (classRes.status === 'fulfilled' && classRes.value) {
         const rawCls = classRes.value;
-        const gradeMatch = rawCls.class_name ? rawCls.class_name.match(/\b(10|11|12)\b/) : null;
-        const grade = gradeMatch ? gradeMatch[1] : '11';
+        const gradeMatch = rawCls.class_name ? rawCls.class_name.match(/(?:^|\D)(10|11|12)(?=\D|$)/) : null;
+        const grade = rawCls.grade ? String(rawCls.grade) : (gradeMatch ? gradeMatch[1] : '11');
 
         setClassInfo({
           id: rawCls.class_id,
           name: rawCls.class_name,
           subject: teacherSubjId,
+          subjectUuid: teacherSubjUuid,
           subjectName: teacherSubjName,
           gradeText: `Khối ${grade}`,
           term: rawCls.school_year ? `Năm học ${rawCls.school_year}` : 'Kì 1, 2023–2024',
@@ -122,13 +132,14 @@ export default function TeacherClassDetailPage() {
         });
       } else {
         // Fallback for demo mock class IDs (like '12a1', '11b2')
-        const gradeMatch = classId ? classId.match(/\b(10|11|12)\b/) : null;
+        const gradeMatch = classId ? classId.match(/(?:^|\D)(10|11|12)(?=\D|$)/) : null;
         const grade = gradeMatch ? gradeMatch[1] : '11';
 
         setClassInfo({
           id: classId,
           name: `Lớp ${classId.toUpperCase()}`,
           subject: teacherSubjId,
+          subjectUuid: teacherSubjUuid,
           subjectName: teacherSubjName,
           gradeText: `Khối ${grade}`,
           term: 'Kì 1, 2023–2024',
@@ -142,7 +153,7 @@ export default function TeacherClassDetailPage() {
           id: st.student_id || `std-${idx}`,
           name: st.student_name || `Học sinh ${st.student_code || idx + 1}`,
           code: st.student_code || `HS${String(idx + 1).padStart(5, '0')}`,
-          avgScore: (8.0 + (idx % 20) * 0.1) % 10 || 8.5,
+          avgScore: st.avg_score ?? st.average_score ?? null,
         }));
 
         setStudents(studentItems);
@@ -348,7 +359,11 @@ export default function TeacherClassDetailPage() {
                       <td className="td-name">{student.name}</td>
                       <td className="td-code">{student.code}</td>
                       <td className="td-score">
-                        <span className="score-badge">{Number(student.avgScore).toFixed(1)}</span>
+                        <span className="score-badge">
+                          {student.avgScore !== null && student.avgScore !== undefined
+                            ? Number(student.avgScore).toFixed(1)
+                            : '—'}
+                        </span>
                       </td>
                     </tr>
                   ))

@@ -45,6 +45,27 @@ def open_attempt_deadline(assignment: ClassAssignment, exercise: Optional[Exerci
     return due_at + timedelta(minutes=minutes)
 
 
+def effective_attempt_deadline(
+    assignment: ClassAssignment,
+    exercise: Optional[Exercise],
+    attempt: Optional[StudentExerciseAttempt],
+    grace_seconds: int = 60,
+) -> Optional[datetime]:
+    """Enforce both the assignment window (due_at + duration) and the per-attempt timer
+    (attempt.start_time + duration_minutes + grace_seconds)."""
+    deadlines = []
+    window_dl = open_attempt_deadline(assignment, exercise)
+    if window_dl is not None:
+        deadlines.append(window_dl)
+    if attempt is not None and attempt.start_time is not None:
+        start_time = attempt.start_time
+        if start_time.tzinfo is None:
+            start_time = start_time.replace(tzinfo=timezone.utc)
+        minutes = int(((exercise.ai_metadata or {}) if exercise else {}).get("duration_minutes", 45) or 45)
+        deadlines.append(start_time + timedelta(minutes=minutes, seconds=grace_seconds))
+    return min(deadlines) if deadlines else None
+
+
 def _seed_to_int(seed: str) -> int:
     """Deterministic 64-bit integer seed from a string (stable across processes and restarts)."""
     return int.from_bytes(hashlib.sha256(seed.encode("utf-8")).digest()[:8], "big")
@@ -200,8 +221,8 @@ class AssignmentService:
                     detail={"code": "ERR-EXE-EXERCISE_NOT_FOUND", "message": "Exercise not found."}
                 )
 
-        # 3. Scoping check for Teacher
-        if role_name == "Teacher":
+        # 3. Scoping check for all non-Admin callers (Teacher, HomeroomTeacher, head_teacher, etc.)
+        if (role_name or "").lower() != "admin":
             assigned = self.db.query(TeacherSubject).filter(
                 TeacherSubject.teacher_id == current_user.user_id,
                 TeacherSubject.class_id == class_id,
@@ -311,6 +332,7 @@ class AssignmentService:
             .outerjoin(Class, ClassAssignment.class_id == Class.class_id)
             .join(ClassAssignment.exercise)
             .filter(ClassAssignment.status != 'DELETED',
+                    Exercise.status != 'DELETED',
                     or_(Class.class_id.is_(None), Class.status != 'DELETED'),
                     personal_visibility_clause(current_user))
         )
@@ -481,7 +503,7 @@ class AssignmentService:
         attempt_repo = AttemptRepository(self.db)
         open_attempt = attempt_repo.find_open_attempt(student_id, assignment.assignment_id)
         if open_attempt:
-            deadline = open_attempt_deadline(assignment, exercise)
+            deadline = effective_attempt_deadline(assignment, exercise, open_attempt)
             if deadline is None or datetime.now(timezone.utc) <= deadline:
                 return
 

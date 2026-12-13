@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.core import config as app_config
 from app.core.database import get_db
-from app.modules.admin.routers.users import require_admin_privilege
+from app.modules.admin.routers.users import require_admin_manage
 from app.modules.admin.state_store import (
     INTERNAL_STATE_MARKER,
     append_state_item,
@@ -55,7 +55,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/api/v1/admin/settings",
     tags=["admin-settings"],
-    dependencies=[Depends(require_admin_privilege)],
+    dependencies=[Depends(require_admin_manage)],
 )
 
 _MASK_CHAR = "•"

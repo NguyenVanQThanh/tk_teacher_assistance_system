@@ -676,10 +676,10 @@ class AiExerciseGenerateRequest(BaseModel):
     subject_id: Optional[UUID] = None
     grade_name: Optional[str] = "Lớp 12"
     topic_prompt: str
-    part1_count: int = 4
-    part2_count: int = 1
-    part3_count: int = 1
-    duration_minutes: int = 45
+    part1_count: int = Field(4, ge=0, le=40)
+    part2_count: int = Field(1, ge=0, le=40)
+    part3_count: int = Field(1, ge=0, le=40)
+    duration_minutes: int = Field(45, ge=5, le=180)
     class_id: Optional[UUID] = None
     document_ids: List[UUID] = []
     title: Optional[str] = None  # custom exercise title; defaults to a generated one

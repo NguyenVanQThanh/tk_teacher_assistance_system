@@ -29,16 +29,22 @@ class SubjectService:
         Create a new subject.
         Raises 409 if subject_name already exists.
         """
-        existing = SubjectRepository.get_by_name(db, subject_name)
+        # Check across all rows (including soft-deleted) because Subject.subject_name has a table-wide UNIQUE constraint.
+        existing = db.query(Subject).filter(Subject.subject_name == subject_name).first()
         if existing:
             logger.warning(
                 "Domain Event: EVT-ACAD-SUBJECT_CREATED failed — duplicate name: %s", subject_name
+            )
+            msg = (
+                "Subject name already exists in the system (soft-deleted; restore it instead)."
+                if existing.status == "DELETED"
+                else "Subject name already exists in the system."
             )
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={
                     "code": "ERR-ACAD-SUBJECT_DUPLICATE_NAME",
-                    "message": "Subject name already exists in the system."
+                    "message": msg
                 }
             )
         if status_val and status_val != "ACTIVE":

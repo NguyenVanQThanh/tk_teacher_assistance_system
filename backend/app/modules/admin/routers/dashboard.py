@@ -104,6 +104,28 @@ def require_admin_privilege(current_user: User = Depends(get_current_user), db: 
     )
 
 
+def require_admin_manage(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> User:
+    """
+    Enforces write administrative privileges for mutating dashboard actions (approve/reject).
+    """
+    role = db.query(Role).filter(Role.role_id == current_user.role_id).first()
+    role_name = role.name.lower() if role else ""
+    if role_name == "admin":
+        return current_user
+
+    effective_perms = PermissionService.get_effective_permissions(db, current_user.user_id, current_user.role_id)
+    if "ADMIN_USER_MANAGE" in effective_perms or "ADMIN_ROLE_MANAGE" in effective_perms:
+        return current_user
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail={
+            "code": "ERR-AUTH-FORBIDDEN",
+            "message": "Administrative write privileges required to perform this action."
+        }
+    )
+
+
 @router.get("/stats", response_model=DashboardStatsResponse, dependencies=[Depends(require_admin_privilege)])
 def get_dashboard_stats(db: Session = Depends(get_db)):
     """
@@ -230,7 +252,7 @@ def list_approval_requests(db: Session = Depends(get_db)):
 @router.post("/requests/{request_id}/approve", response_model=ApprovalRequestActionResponse)
 def approve_request(
     request_id: UUID,
-    current_user: User = Depends(require_admin_privilege),
+    current_user: User = Depends(require_admin_manage),
     db: Session = Depends(get_db)
 ):
     """
@@ -273,7 +295,7 @@ def approve_request(
 @router.post("/requests/{request_id}/reject", response_model=ApprovalRequestActionResponse)
 def reject_request(
     request_id: UUID,
-    current_user: User = Depends(require_admin_privilege),
+    current_user: User = Depends(require_admin_manage),
     db: Session = Depends(get_db)
 ):
     """

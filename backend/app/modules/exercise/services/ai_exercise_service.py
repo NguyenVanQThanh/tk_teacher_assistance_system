@@ -158,6 +158,13 @@ class AiExerciseService:
         )
         matrix = payload.matrix.as_dict() if payload.matrix else None
         counts = self._counts(matrix) if matrix else (payload.part1_count, payload.part2_count, payload.part3_count)
+        total_requested = sum(counts)
+        if total_requested < 1:
+            raise _err(status.HTTP_422_UNPROCESSABLE_ENTITY, "ERR-EXE-AI_EMPTY_MATRIX",
+                       "Request must include at least one question.")
+        if total_requested > MAX_TOTAL_QUESTIONS:
+            raise _err(status.HTTP_422_UNPROCESSABLE_ENTITY, "ERR-EXE-AI_MATRIX_TOO_LARGE",
+                       f"Request may include at most {MAX_TOTAL_QUESTIONS} questions.")
         questions = self._generate_guarded(
             subject_name=subject.subject_name, grade_name=grade_name, topic_prompt=payload.topic_prompt,
             counts=counts, context=context, matrix=matrix, student_file="")
@@ -239,12 +246,26 @@ class AiExerciseService:
         return subject
 
     def _resolve_teacher_class(self, user: User, subject: Subject, payload: AiExerciseGenerateRequest) -> Class:
+        role_name = get_user_role_name(self.db, user)
         if payload.class_id:
             class_obj = self.db.query(Class).filter(
                 Class.class_id == payload.class_id, Class.status != "DELETED").first()
             if class_obj is None:
                 raise _err(status.HTTP_404_NOT_FOUND, "ERR-ACAD-CLASS_NOT_FOUND", "Class not found.")
-            check_class_access(self.db, user, class_obj.class_id)
+            check_class_access(self.db, user, class_obj.class_id, role_name=role_name)
+            if (role_name or "").lower() != "admin":
+                teaches_subject = self.db.query(TeacherSubject).filter(
+                    TeacherSubject.teacher_id == user.user_id,
+                    TeacherSubject.class_id == class_obj.class_id,
+                    TeacherSubject.subject_id == subject.subject_id,
+                    TeacherSubject.status == "ACTIVE",
+                ).first()
+                if teaches_subject is None:
+                    raise _err(
+                        status.HTTP_403_FORBIDDEN,
+                        "ERR-ACAD-CLASS_ACCESS_DENIED",
+                        "You are not assigned to teach this subject in the selected class.",
+                    )
             return class_obj
         class_obj = (
             self.db.query(Class)

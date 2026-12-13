@@ -97,6 +97,17 @@ class EnrollmentService:
                     detail={"code": "ERR-ACAD-ROLE_NOT_FOUND", "message": "Student role not found in system."}
                 )
 
+            if phone:
+                existing_phone_user = db.query(User).filter(User.phone == phone).first()
+                if existing_phone_user:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail={
+                            "code": "ERR-ACAD-DUPLICATE_PHONE",
+                            "message": f"Phone number '{phone}' already exists in the system."
+                        }
+                    )
+
             new_user_id = py_uuid.uuid4()
             b_date_val = birthday if isinstance(birthday, date) else (date.fromisoformat(str(birthday)) if birthday else None)
             new_user = User(
@@ -149,9 +160,13 @@ class EnrollmentService:
             )
 
 
-        # 4. Validate not already enrolled in this class
-        existing = EnrollmentRepository.get_enrollment(db, class_id=class_id, student_id=student_id)
-        if existing:
+        # 4. Validate not already actively enrolled; reactivate if previously soft-deleted
+        existing_any = (
+            db.query(StudentClass)
+            .filter(StudentClass.class_id == class_id, StudentClass.student_id == student_id)
+            .first()
+        )
+        if existing_any and existing_any.status != "DELETED":
             logger.warning(
                 "Enrollment failed — student %s already enrolled in class %s", student_id, class_id
             )
@@ -163,9 +178,16 @@ class EnrollmentService:
                 }
             )
 
-        # 5. Validate student_code uniqueness if provided
+        # 5. Validate student_code uniqueness across all rows (table-wide UNIQUE constraint)
         if student_code:
-            code_conflict = EnrollmentRepository.get_by_student_code(db, student_code)
+            code_conflict = (
+                db.query(StudentClass)
+                .filter(
+                    StudentClass.student_code == student_code,
+                    ~((StudentClass.class_id == class_id) & (StudentClass.student_id == student_id)),
+                )
+                .first()
+            )
             if code_conflict:
                 logger.warning(
                     "Enrollment failed — duplicate student_code: %s", student_code
@@ -178,21 +200,27 @@ class EnrollmentService:
                     }
                 )
 
-        # 6. Insert enrollment record
+        # 6. Insert or reactivate enrollment record
         kwargs = {}
         if status_val and status_val != "ACTIVE":
             kwargs["status"] = status_val
 
         # User (if auto-created), enrollment and metadata are committed together.
         try:
-            enrollment = EnrollmentRepository.create(
-                db=db,
-                class_id=class_id,
-                student_id=student_id,
-                student_code=student_code,
-                commit=False,
-                **kwargs
-            )
+            if existing_any:
+                existing_any.status = status_val or "ACTIVE"
+                if student_code is not None:
+                    existing_any.student_code = student_code
+                enrollment = existing_any
+            else:
+                enrollment = EnrollmentRepository.create(
+                    db=db,
+                    class_id=class_id,
+                    student_id=student_id,
+                    student_code=student_code,
+                    commit=False,
+                    **kwargs
+                )
             if gender and str(gender).strip():
                 EnrollmentService.save_student_metadata(
                     db, student_id=student_id, gender=str(gender).strip(), commit=False

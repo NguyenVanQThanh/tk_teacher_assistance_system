@@ -74,6 +74,10 @@ export default function StudentExerciseTakingPage() {
   const [isLoadingBackend, setIsLoadingBackend] = useState(false);
   const [backendError, setBackendError] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [attemptStartTime, setAttemptStartTime] = useState(null);
+  const submittingRef = useRef(false);
+  const autoSubmittedRef = useRef(false);
+  const handleConfirmSubmitRef = useRef(null);
 
   // Mirror of the `answers` state for async init logic: the post-start refetch must
   // never replace the paper once the student has already answered something.
@@ -268,8 +272,9 @@ export default function StudentExerciseTakingPage() {
             const finishedAttempt = matchingAttempts.find(a => a.is_finished);
             
             const isExamExercise = Boolean(
-              backendExercise?.category === 'exam' ||
-              (backendExercise?.title || '').toLowerCase().includes('đề thi') ||
+              exerciseData?.exercise_kind === 'EXAM' ||
+              exerciseData?.category === 'exam' ||
+              (exerciseData?.title || '').toLowerCase().includes('đề thi') ||
               (location.state?.title || '').toLowerCase().includes('đề thi')
             );
             const isExamLocked = isExamExercise && finishedAttempt && !openAttempt;
@@ -353,8 +358,8 @@ export default function StudentExerciseTakingPage() {
                     ? new Date(fullAttempt.end_time).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) + ' · ' + new Date(fullAttempt.end_time).toLocaleDateString('vi-VN')
                     : 'Đã nộp trước đó',
                   score: fullAttempt.score !== null && fullAttempt.score !== undefined ? Number(fullAttempt.score).toFixed(2) : null,
-                  isExam: true,
-                  title: backendExercise?.title || location.state?.title || 'Bài thi trực tuyến',
+                  isExam: isExamExercise,
+                  title: exerciseData?.title || location.state?.title || 'Bài thi trực tuyến',
                   attemptId: fullAttempt.attempt_id,
                   savedAnswers: restored,
                   totalTimeSeconds: fullAttempt.total_time_seconds || null,
@@ -391,12 +396,14 @@ export default function StudentExerciseTakingPage() {
                 // Seamlessly resume open attempt
                 if (isMounted) {
                   setAttemptId(openAttempt.attempt_id);
+                  if (openAttempt.start_time) setAttemptStartTime(openAttempt.start_time);
                 }
               } else if (isUuid(targetAssignmentId)) {
                 try {
                   const startRes = await attemptsApi.startAttempt(targetAssignmentId);
                   if (isMounted && startRes?.attempt_id) {
                     setAttemptId(startRes.attempt_id);
+                    setAttemptStartTime(startRes.start_time || new Date().toISOString());
                     // A fresh attempt gets a fresh shuffle seed → reload the seeded paper.
                     await refetchTakingForAttempt();
                   }
@@ -408,6 +415,7 @@ export default function StudentExerciseTakingPage() {
                   );
                   if (isMounted && foundOpen) {
                     setAttemptId(foundOpen.attempt_id);
+                    if (foundOpen.start_time) setAttemptStartTime(foundOpen.start_time);
                     // Resuming an existing attempt: make sure the paper matches its seed.
                     await refetchTakingForAttempt();
                   }
@@ -451,13 +459,23 @@ export default function StudentExerciseTakingPage() {
       const p3 = qList.filter(q => normalizeQType(q.question_type) === 'SHORT_ANSWER').length;
       const p4 = qList.filter(q => normalizeQType(q.question_type) === 'OTHER').length;
       const isMath = (backendExercise?.title || location.state?.title || '').toLowerCase().includes('toán');
-      const assignmentDuration = Number(backendAssignment?.duration_minutes || backendExercise?.duration_minutes || 0);
+      const isBackendExam = Boolean(
+        backendExercise?.exercise_kind === 'EXAM' ||
+        backendAssignment?.category === 'exam' ||
+        location.state?.category === 'exam'
+      );
+      const assignmentDuration = Number(
+        backendAssignment?.duration_minutes ||
+        backendExercise?.duration_minutes ||
+        backendExercise?.ai_metadata?.duration_minutes ||
+        0
+      );
       return {
         id: backendExercise?.exercise_id || currentExamId,
         title: backendExercise?.title || location.state?.title || 'Đề thi trực tuyến',
         subject: location.state?.subject || backendAssignment?.subject_name || (isMath ? 'Toán học' : 'Hóa học'),
-        category: 'exam',
-        categoryLabel: 'Bài thi chính thức',
+        category: isBackendExam ? 'exam' : 'practice',
+        categoryLabel: isBackendExam ? 'Bài thi chính thức' : 'Bài tập luyện tập',
         teacher: location.state?.teacher || backendAssignment?.teacher_name || backendExercise?.teacher_name || 'Sample Teacher (Thầy Nguyễn Văn A)',
         totalQuestions: qList.length,
         part1Count: p1,
@@ -465,7 +483,7 @@ export default function StudentExerciseTakingPage() {
         part3Count: p3,
         part4Count: p4,
         durationMinutes: assignmentDuration > 0 ? assignmentDuration : 45,
-        isExam: true,
+        isExam: isBackendExam,
         isBackend: true
       };
     }
@@ -604,20 +622,25 @@ export default function StudentExerciseTakingPage() {
     }
   }, [savedSubmission, isBackendTarget]);
 
+  // Scope draft storage to attemptId for backend exams so retakes/shuffled seeds never collide.
+  const draftStorageKey = isBackendTarget
+    ? (attemptId ? `tk_exam_draft_v3_${attemptId}` : null)
+    : `tk_exam_draft_v2_${currentExamId}`;
+
   // Autosave answers to sessionStorage so an expired session never loses student's work
   useEffect(() => {
-    if (!isReadOnlyReview && !isExamSubmitted && answers && Object.keys(answers).length > 0) {
+    if (draftStorageKey && !isReadOnlyReview && !isExamSubmitted && answers && Object.keys(answers).length > 0) {
       try {
-        sessionStorage.setItem(`tk_exam_draft_v2_${currentExamId}`, JSON.stringify(answers));
+        sessionStorage.setItem(draftStorageKey, JSON.stringify(answers));
       } catch (e) {}
     }
-  }, [answers, currentExamId, isReadOnlyReview, isExamSubmitted]);
+  }, [answers, draftStorageKey, isReadOnlyReview, isExamSubmitted]);
 
-  // Restore draft answers on mount if available
+  // Restore draft answers once draftStorageKey (and attemptId for backend exams) is ready
   useEffect(() => {
-    if (!isReadOnlyReview && Object.keys(answers).length === 0) {
+    if (draftStorageKey && !isReadOnlyReview && !isExamSubmitted && Object.keys(answersRef.current || {}).length === 0) {
       try {
-        const savedDraft = sessionStorage.getItem(`tk_exam_draft_v2_${currentExamId}`);
+        const savedDraft = sessionStorage.getItem(draftStorageKey);
         if (savedDraft) {
           const parsed = JSON.parse(savedDraft);
           if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
@@ -626,16 +649,32 @@ export default function StudentExerciseTakingPage() {
         }
       } catch (e) {}
     }
-  }, [currentExamId, isReadOnlyReview]);
+  }, [draftStorageKey, isReadOnlyReview, isExamSubmitted]);
 
-  // Timer countdown (only active when exam is not submitted)
+  // Wall-clock synced countdown timer with automatic submission at 00:00
   useEffect(() => {
-    if (isExamSubmitted) return;
+    if (isExamSubmitted || isReadOnlyReview) return;
+    const durationSec = Math.max(60, Number(exerciseInfo.durationMinutes || 45) * 60);
+    const startMs = attemptStartTime ? new Date(attemptStartTime).getTime() : NaN;
+    const deadlineMs = !Number.isNaN(startMs)
+      ? startMs + durationSec * 1000
+      : Date.now() + durationSec * 1000;
+
+    const computeRemaining = () => Math.max(0, Math.floor((deadlineMs - Date.now()) / 1000));
+    setTimeLeft(computeRemaining());
+
     const timer = setInterval(() => {
-      setTimeLeft(prev => (prev > 0 ? prev - 1 : 0));
+      const rem = computeRemaining();
+      setTimeLeft(rem);
+      if (rem <= 0 && !autoSubmittedRef.current && (!isBackendTarget || attemptId)) {
+        autoSubmittedRef.current = true;
+        if (handleConfirmSubmitRef.current) {
+          handleConfirmSubmitRef.current();
+        }
+      }
     }, 1000);
     return () => clearInterval(timer);
-  }, [isExamSubmitted]);
+  }, [isExamSubmitted, isReadOnlyReview, exerciseInfo.durationMinutes, attemptStartTime, isBackendTarget, attemptId]);
 
   const formatTimer = (seconds) => {
     const mins = Math.floor(seconds / 60);
@@ -879,9 +918,12 @@ export default function StudentExerciseTakingPage() {
     setIsSubmitModalOpen(true);
   };
 
-  // Confirm final submission (with Backend API support when attemptId is active)
+  // Confirm final submission (with Backend API support when target is a backend exam/assignment)
   const handleConfirmSubmit = async () => {
-    if (attemptId) {
+    if (submittingRef.current || isSubmitting) return;
+    submittingRef.current = true;
+
+    if (isBackendTarget) {
       try {
         setIsSubmitting(true);
         const submitAnswers = [];
@@ -975,6 +1017,7 @@ export default function StudentExerciseTakingPage() {
 
         // Clear draft and exercises session cache on successful submit
         try {
+          if (draftStorageKey) sessionStorage.removeItem(draftStorageKey);
           sessionStorage.removeItem(`tk_exam_draft_v2_${currentExamId}`);
           let currentUserId = 'default';
           try {
@@ -1021,9 +1064,12 @@ export default function StudentExerciseTakingPage() {
         }
       } finally {
         setIsSubmitting(false);
+        submittingRef.current = false;
       }
       return;
     }
+
+    submittingRef.current = false;
 
     // Local / AI practice exercise fallback submit
     const calculatedScore = ((answeredCount / totalQuestions) * 10).toFixed(2);
@@ -1054,6 +1100,7 @@ export default function StudentExerciseTakingPage() {
     setIsReadOnlyReview(false);
     setIsSubmitModalOpen(false);
   };
+  handleConfirmSubmitRef.current = handleConfirmSubmit;
 
   // Allow retake for practice exercises (category === 'exercise')
   const handleRetakeExercise = () => {
@@ -2721,9 +2768,10 @@ export default function StudentExerciseTakingPage() {
               <button
                 type="button"
                 className="btn-modal-final-submit"
+                disabled={isSubmitting}
                 onClick={handleConfirmSubmit}
               >
-                <span>{exerciseInfo.isExam ? 'Xác nhận nộp bài thi' : 'Xác nhận nộp bài tập'}</span>
+                <span>{isSubmitting ? 'Đang nộp bài...' : (exerciseInfo.isExam ? 'Xác nhận nộp bài thi' : 'Xác nhận nộp bài tập')}</span>
                 <Send size={16} />
               </button>
             </div>
