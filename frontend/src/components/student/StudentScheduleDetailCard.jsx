@@ -151,58 +151,6 @@ export default function StudentScheduleDetailCard({
       });
     });
 
-    // 4. If no items exist for this day (e.g. Sunday or weekend), provide helpful self-study plan
-    if (list.length === 0) {
-      if (dayOfWeekIndex === 0 || dayOfWeekIndex === 6) {
-        list.push({
-          id: 'weekend_self_study',
-          accent: 'green',
-          title: 'Luyện tập & Rèn luyện AI',
-          classTag: 'Tự học',
-          badgeTag: 'Tự học cuối tuần',
-          badgeClass: 'badge-green',
-          time: '08:30 – 10:30'
-        });
-        list.push({
-          id: 'weekend_review',
-          accent: 'blue',
-          title: `Ôn tập kiến thức ${dayOfWeekLabel}`,
-          classTag: 'SmartLMS',
-          badgeTag: 'Rèn luyện AI',
-          badgeClass: 'badge-blue',
-          time: '15:00 – 17:00'
-        });
-      } else {
-        list.push({
-          id: 'weekday_default_1',
-          accent: 'blue',
-          title: 'Toán học 12',
-          classTag: '12A1',
-          badgeTag: 'Tiết 1 – 2',
-          badgeClass: 'badge-blue',
-          time: '07:30 – 09:00'
-        });
-        list.push({
-          id: 'weekday_default_2',
-          accent: 'orange',
-          title: 'Hóa học 12',
-          classTag: '12A1',
-          badgeTag: 'Ưu tiên cao',
-          badgeClass: 'badge-orange',
-          time: '09:15 – 10:45'
-        });
-        list.push({
-          id: 'weekday_default_3',
-          accent: 'green',
-          title: 'Luyện tập AI',
-          classTag: 'Tự học',
-          badgeTag: 'Luyện tập AI',
-          badgeClass: 'badge-green',
-          time: '14:00 – 15:30'
-        });
-      }
-    }
-
     return list;
   }, [
     weeklySchedule,

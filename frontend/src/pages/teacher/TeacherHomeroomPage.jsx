@@ -2,7 +2,7 @@
 // Description: Homeroom class management page displaying student roster, GPA/subject score filtering, status badges, and RBAC-controlled student management.
 // Created At: 2026-09-01
 // Created By: Tam Khang
-// Updated At: 2026-10-29
+// Updated At: 2026-12-15
 // Updated By: Tam Khang
 
 import React, { useState, useEffect, useMemo } from 'react';
@@ -26,7 +26,8 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { classesApi } from '../../services/api';
+import { classesApi, attemptsApi } from '../../services/api';
+import { getSubjectIdByName } from '../../utils/teacherSubjectHelper';
 import { useAuth } from '../../context/AuthContext';
 import { compareVietnameseNames } from '../../utils/gradeClassification';
 import StudentDetailModal from '../../components/teacher/StudentDetailModal';
@@ -171,8 +172,31 @@ export default function TeacherHomeroomPage() {
         const cls = classesList.find(c => c.class_id === selectedClassId);
         if (cls) setCurrentClassInfo(cls);
 
-        const res = await classesApi.getStudentsInClass(selectedClassId);
+        const [res, attemptsRes] = await Promise.all([
+          classesApi.getStudentsInClass(selectedClassId),
+          attemptsApi.getAttempts({ class_id: selectedClassId }).catch(() => []),
+        ]);
         if (!isMounted) return;
+
+        // Build per-student and per-subject average scores from real DB attempts
+        const attemptsList = Array.isArray(attemptsRes) ? attemptsRes : (attemptsRes?.items || []);
+        const scoreStatsByStudent = {};
+        attemptsList.forEach((att) => {
+          if (att.score === null || att.score === undefined) return;
+          const sid = att.student_id;
+          if (!scoreStatsByStudent[sid]) {
+            scoreStatsByStudent[sid] = { all: [], bySubject: {} };
+          }
+          const numScore = Number(att.score);
+          scoreStatsByStudent[sid].all.push(numScore);
+          const subjKey = getSubjectIdByName(att.subject_name || '');
+          if (subjKey) {
+            if (!scoreStatsByStudent[sid].bySubject[subjKey]) {
+              scoreStatsByStudent[sid].bySubject[subjKey] = [];
+            }
+            scoreStatsByStudent[sid].bySubject[subjKey].push(numScore);
+          }
+        });
 
         if (Array.isArray(res) && res.length > 0) {
           const avatarColors = ['#7C3AED', '#8B5CF6', '#A78BFA', '#6366F1', '#EC4899', '#3B82F6', '#10B981', '#F59E0B'];
@@ -182,16 +206,28 @@ export default function TeacherHomeroomPage() {
             const initials = nameParts.length >= 2
               ? (nameParts[nameParts.length - 2][0] + nameParts[nameParts.length - 1][0]).toUpperCase()
               : name.substring(0, 2).toUpperCase();
+            const stats = scoreStatsByStudent[s.student_id];
+            const computedAvg = stats && stats.all.length > 0
+              ? parseFloat((stats.all.reduce((a, b) => a + b, 0) / stats.all.length).toFixed(1))
+              : null;
+            const computedSubjectScores = {};
+            if (stats) {
+              Object.entries(stats.bySubject).forEach(([subjKey, vals]) => {
+                if (vals.length > 0) {
+                  computedSubjectScores[subjKey] = parseFloat((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1));
+                }
+              });
+            }
             return {
               id: s.student_id,
               code: s.student_code || `HS${String(idx + 1).padStart(3, '0')}`,
               name: name,
               initials: initials,
               avatarColor: avatarColors[idx % avatarColors.length],
-              avgScore: 8.2,
+              avgScore: computedAvg,
               status: s.status === 'ACTIVE' ? 'good' : 'fair',
               statusLabel: s.status === 'ACTIVE' ? 'Đang học' : 'Nghỉ học',
-              subjectScores: { math: 8.5, physics: 8.0, chemistry: 8.2, literature: 8.0, english: 8.5, biology: 8.0, history: 8.0, informatics: 8.5 }
+              subjectScores: computedSubjectScores
             };
           });
           setStudentsList(mapped);
@@ -215,7 +251,8 @@ export default function TeacherHomeroomPage() {
 
   // Homeroom class metadata
   const homeroomClass = {
-    name: currentClassInfo?.class_name || '12A1 - Toán nâng cao',
+    id: currentClassInfo?.class_id || selectedClassId || null,
+    name: currentClassInfo?.class_name || 'Lớp chủ nhiệm',
     roleLabel: 'Lớp chủ nhiệm',
     totalStudents: studentsList.length,
     grade: currentClassInfo?.class_name?.match(/\d+/)?.[0] || 12,
@@ -550,9 +587,12 @@ export default function TeacherHomeroomPage() {
                         </td>
                         <td className="col-gpa-cell">
                           <span className="gpa-score-text">
-                            {selectedSubject === 'all' 
-                              ? student.avgScore.toFixed(1)
-                              : (student.subjectScores?.[selectedSubject]?.toFixed(1) ?? student.avgScore.toFixed(1))}
+                            {(() => {
+                              const val = selectedSubject === 'all'
+                                ? student.avgScore
+                                : (student.subjectScores?.[selectedSubject] ?? null);
+                              return val !== null && val !== undefined ? Number(val).toFixed(1) : '--';
+                            })()}
                           </span>
                         </td>
                         <td className="col-status-cell">

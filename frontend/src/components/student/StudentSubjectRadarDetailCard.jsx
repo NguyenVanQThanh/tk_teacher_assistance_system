@@ -316,22 +316,8 @@ export default function StudentSubjectRadarDetailCard({
     }
   }, []);
 
-  // Synchronize assignments and attempts from session cache or backend
+  // Always fetch fresh assignments and attempts from backend to stay synced with DB
   useEffect(() => {
-    // 1. Check session cache first for fast load
-    try {
-      const cachedRaw = sessionStorage.getItem('tk_student_assignments_cache');
-      if (cachedRaw) {
-        const parsed = JSON.parse(cachedRaw);
-        if (parsed && Array.isArray(parsed.assignments)) {
-          setBackendAssignments(parsed.assignments);
-          setBackendAttempts(parsed.attempts || []);
-          return;
-        }
-      }
-    } catch (e) {}
-
-    // 2. Query backend APIs
     fetchFromBackend();
   }, [fetchFromBackend]);
 
@@ -453,53 +439,7 @@ export default function StudentSubjectRadarDetailCard({
       };
     });
 
-    // 2. From localStorage AI generated exercises
-    let localAi = [];
-    try {
-      const raw = localStorage.getItem('tk_student_ai_exercises');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          const matched = parsed.filter(item => {
-            const itemSub = normalizeSubj(item.subject || '');
-            return itemSub === normCurrent || itemSub.includes(normCurrent) || normCurrent.includes(itemSub);
-          });
-          localAi = matched.map((m, idx) => {
-            const rawSub = localStorage.getItem(`tk_exam_submitted_${m.id}`);
-            let scoreVal = '10.0';
-            if (rawSub) {
-              try { scoreVal = String(JSON.parse(rawSub).score || '10.0'); } catch(e) {}
-            }
-            return {
-              id: m.id || m.exercise_id || `local_ai_${idx}`,
-              exercise_id: m.exercise_id || m.id,
-              assignment_id: m.assignment_id || m.id,
-              title: m.title,
-              teacher: 'Trợ lý AI Tam Khang',
-              subject: m.subject || currentSubject,
-              total_questions: m.total_questions || 20,
-              duration_minutes: m.duration || 45,
-              is_finished: true,
-              is_overdue: false,
-              feed_status: 'completed',
-              attempts: '1 lần làm',
-              scores: [`Lần 1: ${scoreVal}`],
-              best: scoreVal,
-              status: 'Đã hoàn thành',
-              statusBadgeClass: 'status-completed-pill',
-              actionLabel: 'Vào bài tập',
-              isAiGenerated: true
-            };
-          });
-        }
-      }
-    } catch (e) {
-      console.warn('Error reading local AI exercises:', e);
-    }
-
-    const seenTitles = new Set(backendAi.map(b => (b.title || '').toLowerCase().trim()));
-    const uniqueLocal = localAi.filter(l => !seenTitles.has((l.title || '').toLowerCase().trim()));
-    return [...backendAi, ...uniqueLocal];
+    return backendAi;
   }, [matchedRealAssignments, backendAttempts, normCurrent, currentSubject]);
 
   const displayedExercises = activeCategory === 'ai' ? realAiExercises : realClassExercises;

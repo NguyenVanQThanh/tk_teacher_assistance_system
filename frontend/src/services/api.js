@@ -284,6 +284,13 @@ export const aiExercisesApi = {
     });
     return response.data;
   },
+  // SGK textbook chapters for teacher/admin AI exercise creation (grade 10-12)
+  getTeacherChapters: async (subjectId, grade) => {
+    const response = await api.get('/api/v1/ai-exercises/teacher/chapters', {
+      params: { subject_id: subjectId, grade: Number(grade) },
+    });
+    return response.data;
+  },
   // Multipart: `payload` JSON string + optional `file`
   // Queue the job and return at once ({ job_id, ... }); progress shows in the job tray, completion in notifications.
   startForStudent: async (payload, file = null) => {
@@ -421,6 +428,10 @@ export const attemptsApi = {
   },
   getAssignmentAttempts: async (assignmentId, params = {}) => {
     const response = await api.get(`/api/v1/assignments/${assignmentId}/attempts`, { params });
+    return response.data;
+  },
+  getStudentAnalytics: async (studentId, params = {}) => {
+    const response = await api.get(`/api/v1/students/${studentId}/analytics`, { params });
     return response.data;
   },
 };

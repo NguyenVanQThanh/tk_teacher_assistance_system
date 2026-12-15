@@ -2,8 +2,8 @@
 // Description: Student exercise repository page connected to backend assignments feed, with session caching, tabs filtering, subject and title search filtering, briefing cards, and AI exercise generator modal.
 // Created At: 2026-09-07
 // Created By: Tam Khang
-// Updated At: 2026-11-15
-// Updated By: AI Agent
+// Updated At: 2026-12-15
+// Updated By: Tam Khang
 
 import { subjectAllowsPart3, PART3_NOT_SUPPORTED_MESSAGE } from '../../utils/subjectParts';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
@@ -547,20 +547,14 @@ export default function StudentExercisesPage() {
     setLocalAiExercisesTrigger(prev => prev + 1);
   };
 
-  // Fetch student assignments and attempts: uses session cache when available (fast path, survives F5),
-  // otherwise queries BE/DB once and saves to session cache
+  // Always fetch fresh data from backend on mount/refresh so DB changes sync immediately
   useEffect(() => {
-    // 1. Check if session cache already has data for this session
     const cached = readSessionCache();
-    // A cache without subjects comes from a failed subjects call (e.g. 401): refetch instead.
     if (cached && cached.subjects && cached.subjects.length > 0) {
       setBackendAssignments(cached.assignments);
       setBackendAttempts(cached.attempts);
       setAvailableSubjects(cached.subjects);
-      return; // Early return: no backend call needed within the same session
     }
-
-    // 2. When FE does not have session cache, call BE and DB once to populate cache
     fetchFreshData();
   }, [localAiExercisesTrigger, fetchFreshData]);
 
@@ -587,22 +581,8 @@ export default function StudentExercisesPage() {
     return FileText;
   };
 
-  // Combine backend assignments and saved AI exercises with strict deduplication
+  // Deduplicate real backend assignments strictly from DB (never merge stale localStorage exercises)
   const assignmentsList = useMemo(() => {
-    let localAiList = [];
-    try {
-      const saved = localStorage.getItem('tk_student_ai_exercises');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          localAiList = parsed;
-        }
-      }
-    } catch (e) {
-      console.error(e);
-    }
-
-    // 1. Deduplicate backend assignments by assignment_id and exercise_id
     const seenAssignmentIds = new Set();
     const seenExerciseIds = new Set();
     const dedupedBackend = [];
@@ -617,51 +597,7 @@ export default function StudentExercisesPage() {
       dedupedBackend.push(item);
     });
 
-    // 2. Filter local AI items:
-    // Only exclude a local AI item if:
-    // a) Its exact ID is already present in backend assignments
-    // b) Or an AI-generated backend assignment already has the exact same title
-    const seenIds = new Set([
-      ...Array.from(seenAssignmentIds),
-      ...Array.from(seenExerciseIds)
-    ]);
-
-    const filteredLocal = localAiList.filter(localItem => {
-      const localId = String(localItem.id || localItem.assignment_id || localItem.exercise_id || '').toLowerCase();
-      if (localId && seenIds.has(localId)) return false;
-
-      const localTitle = (localItem.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
-      if (!localTitle) return false;
-
-      // Only check collision against backend items that are ALSO AI-generated exercises
-      const duplicateAiInBackend = dedupedBackend.some(b => 
-        b.isAiGenerated && (b.title || '').trim().toLowerCase().replace(/\s+/g, ' ') === localTitle
-      );
-      if (duplicateAiInBackend) return false;
-
-      return true;
-    });
-
-    const mappedLocal = filteredLocal.map(item => {
-      const isAi = Boolean(item.isAiGenerated || item.type === 'ai_generated' || item.category === 'ai_generated');
-      let cat = item.category;
-      if (!cat || cat === 'exercise') {
-        cat = isAi ? 'ai_generated' : 'class_exercise';
-      }
-      return {
-        ...item,
-        category: cat,
-        categoryLabel: item.categoryLabel || (cat === 'ai_generated' ? 'Bài tập tạo sinh AI' : 'Bài tập trên lớp'),
-        isAiGenerated: isAi,
-        status: item.status || 'active',
-        statusLabel: item.statusLabel || 'Đang mở'
-      };
-    });
-
-    if (dedupedBackend.length > 0 || mappedLocal.length > 0) {
-      return [...dedupedBackend, ...mappedLocal];
-    }
-    return [];
+    return dedupedBackend;
   }, [backendAssignments, localAiExercisesTrigger]);
 
   // Handle auto-filter and auto-open exercise modal when navigating from Dashboard

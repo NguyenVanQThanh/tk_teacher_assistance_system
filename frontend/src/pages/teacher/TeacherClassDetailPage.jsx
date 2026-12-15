@@ -2,8 +2,8 @@
 // Description: Detailed class view connected to backend APIs with student roster, assigned exercises tab, search, deletion, and full-screen student analytics modal.
 // Created At: 2026-08-31
 // Created By: Tam Khang
-// Updated At: 2026-11-15
-// Updated By: AI Agent
+// Updated At: 2026-12-15
+// Updated By: Tam Khang
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { 
@@ -19,19 +19,17 @@ import {
   Clock,
   Trash2,
   CheckCircle2,
-  ExternalLink,
-  Download
+  ExternalLink
 } from 'lucide-react';
 import { Link, useParams, useNavigate } from 'react-router-dom';
 import StudentDetailModal from '../../components/teacher/StudentDetailModal';
 import AnswerReleaseButton from '../../components/teacher/AnswerReleaseButton';
-import { classesApi, subjectsApi, assignmentsApi, attemptsApi } from '../../services/api';
+import { classesApi, subjectsApi, assignmentsApi } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { getTeacherSubjectInfo, getSubjectIdByName } from '../../utils/teacherSubjectHelper';
 import './TeacherClassDetailPage.css';
 import confirmDialog from '../../components/common/confirmDialog';
 import AssignExercisesDialog from '../../components/teacher/AssignExercisesDialog';
-import { downloadGradebookCsv } from '../../utils/gradebookExport';
 import toast from '../../components/common/toast';
 import { getErrorMessage } from '../../utils/errorMessages';
 
@@ -53,26 +51,6 @@ export default function TeacherClassDetailPage() {
   const [actionSuccess, setActionSuccess] = useState('');
   const [deletingId, setDeletingId] = useState(null);
   const [showAssignDialog, setShowAssignDialog] = useState(false);
-
-  // Export whole-class gradebook limited to the teacher's own subject (exact UUID or normalized name)
-  const handleExportClass = async () => {
-    try {
-      const res = await attemptsApi.getAttempts({ class_id: classId });
-      const rawItems = Array.isArray(res) ? res : res?.items || [];
-      const items = rawItems.filter((a) => {
-        if (classInfo?.subjectUuid && a.subject_id) {
-          return String(a.subject_id) === String(classInfo.subjectUuid);
-        }
-        if (classInfo?.subjectName) {
-          return (a.subject_name || '').trim().toLowerCase() === classInfo.subjectName.trim().toLowerCase();
-        }
-        return true;
-      });
-      downloadGradebookCsv(items, `gradebook_${classInfo?.name || classId}.csv`);
-    } catch (err) {
-      toast.error('Không thể xuất sổ điểm.');
-    }
-  };
 
   const navigate = useNavigate();
 
@@ -265,10 +243,6 @@ export default function TeacherClassDetailPage() {
             >
               <Plus size={16} />
               <span>Giao bài tập mới</span>
-            </button>
-            <button type="button" className="btn-header-assign-new" onClick={handleExportClass} title="Export class gradebook">
-              <Download size={16} />
-              <span>Export gradebook</span>
             </button>
           </div>
         </div>

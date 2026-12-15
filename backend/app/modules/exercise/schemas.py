@@ -682,6 +682,7 @@ class AiExerciseGenerateRequest(BaseModel):
     duration_minutes: int = Field(45, ge=5, le=180)
     class_id: Optional[UUID] = None
     document_ids: List[UUID] = []
+    chapters: List[str] = Field(default_factory=list, max_length=10)
     title: Optional[str] = None  # custom exercise title; defaults to a generated one
     matrix: Optional[AiMatrix] = None
 
@@ -832,3 +833,67 @@ class SyncVersionOut(BaseModel):
     tables: Dict[str, Optional[str]] = {}
 
     model_config = {"from_attributes": True}
+
+
+class StudentCognitiveScoresOut(BaseModel):
+    """Cognitive competency accuracy scores on a 0-10 scale (None when no graded questions exist)."""
+    recognition: Optional[float] = None
+    comprehension: Optional[float] = None
+    application: Optional[float] = None
+
+
+class StudentAttemptSummaryOut(BaseModel):
+    """Individual attempt summary for a student assignment record."""
+    attempt_id: UUID
+    score: Optional[float] = None
+    is_finished: bool
+    start_time: Optional[datetime] = None
+    end_time: Optional[datetime] = None
+
+
+class StudentAssignmentRecordOut(BaseModel):
+    """Aggregated student attempt history for a single classroom or AI self-practice assignment."""
+    assignment_id: UUID
+    exercise_id: UUID
+    title: str
+    subject_id: Optional[UUID] = None
+    subject_name: str
+    is_ai_generated: bool = False
+    is_personal: bool = False
+    is_exam: bool = False
+    attempts_count: int = 0
+    attempts: List[StudentAttemptSummaryOut] = Field(default_factory=list)
+    best_score: Optional[float] = None
+    status: str
+
+
+class StudentSubjectAnalyticsOut(BaseModel):
+    """Per-subject completion counts, average scores, and cognitive scores for a student."""
+    subject_id: Optional[UUID] = None
+    subject_name: str
+    classroom_completed_count: int = 0
+    classroom_total_count: int = 0
+    classroom_avg_score: Optional[float] = None
+    classroom_cognitive: StudentCognitiveScoresOut = Field(default_factory=StudentCognitiveScoresOut)
+    ai_completed_count: int = 0
+    ai_total_count: int = 0
+    ai_avg_score: Optional[float] = None
+    ai_cognitive: StudentCognitiveScoresOut = Field(default_factory=StudentCognitiveScoresOut)
+    overall_avg_score: Optional[float] = None
+
+
+class StudentAnalyticsOut(BaseModel):
+    """Complete DB-backed student performance analytics for teacher/student detail views."""
+    student_id: UUID
+    class_id: Optional[UUID] = None
+    classroom_completed_count: int = 0
+    classroom_total_count: int = 0
+    classroom_avg_score: Optional[float] = None
+    classroom_cognitive: StudentCognitiveScoresOut = Field(default_factory=StudentCognitiveScoresOut)
+    ai_completed_count: int = 0
+    ai_total_count: int = 0
+    ai_avg_score: Optional[float] = None
+    ai_cognitive: StudentCognitiveScoresOut = Field(default_factory=StudentCognitiveScoresOut)
+    subjects: List[StudentSubjectAnalyticsOut] = Field(default_factory=list)
+    classroom_assignments: List[StudentAssignmentRecordOut] = Field(default_factory=list)
+    ai_assignments: List[StudentAssignmentRecordOut] = Field(default_factory=list)

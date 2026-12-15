@@ -2,7 +2,7 @@
 // Description: Student Dashboard featuring interactive study schedule synchronization, categorized pending assignments, flexible right container switching between daily schedule and detailed pending assignments, and full-screen cognitive radar modal.
 // Created At: 2026-09-07
 // Created By: Tam Khang
-// Updated At: 2026-10-11
+// Updated At: 2026-12-15
 // Updated By: Tam Khang
 
 import React, { useState, useEffect } from 'react';
@@ -69,22 +69,41 @@ export default function StudentDashboard() {
     setIsRadarModalOpen(true);
   };
 
-  const classroomRadarScores = dashboardData?.radar_competency?.length
-    ? dashboardData.radar_competency.slice(0, 6).map(r => r.score)
-    : [8.5, 7.8, 8.2, 7.0, 6.5, 8.0];
+  const RADAR_AXES = [
+    ['toán'],
+    ['vật lý', 'vật lí'],
+    ['hóa học', 'hoá học'],
+    ['tiếng anh', 'anh'],
+    ['lịch sử'],
+    ['tin học'],
+  ];
+
+  const mapRadarScores = (list) => {
+    if (!Array.isArray(list) || list.length === 0) return [0, 0, 0, 0, 0, 0];
+    return RADAR_AXES.map((aliases) => {
+      const match = list.find((item) => {
+        const name = (item.subject_name || '').toLowerCase();
+        return aliases.some((alias) => name.includes(alias));
+      });
+      return match && typeof match.score === 'number' ? match.score : 0;
+    });
+  };
+
+  const classroomRadarScores = mapRadarScores(dashboardData?.radar_competency);
+  const aiRadarScores = mapRadarScores(dashboardData?.ai_radar_competency);
 
   const feedback1 = dashboardData?.qualitative_feedback?.[0] || {
-    title: 'Nhận xét',
-    quote: '“Kỹ năng giao tiếp và tổ chức đang có sự tiến bộ rõ rệt trong tháng này.”',
-    author_name: 'Thầy Long',
-    author_initial: 'L'
+    title: 'Nhận xét của giáo viên',
+    quote: 'Chưa có nhận xét nào từ giáo viên.',
+    author_name: 'Hệ thống',
+    author_initial: 'G'
   };
 
   const feedback2 = dashboardData?.qualitative_feedback?.[1] || {
-    title: 'Nhận xét',
-    quote: '“Năng lực sáng tạo xuất sắc khi giải quyết các vấn đề phát sinh trong tuần qua.”',
-    author_name: 'Cô Trang',
-    author_initial: 'T'
+    title: 'Góp ý cải thiện',
+    quote: 'Hoàn thành bài tập để nhận phản hồi chi tiết từ giáo viên.',
+    author_name: 'Hệ thống',
+    author_initial: 'G'
   };
 
   return (
@@ -109,7 +128,7 @@ export default function StudentDashboard() {
           {/* Row 2: Bài tập trên lớp (Interactive Radar - Click to open full dialog modal) */}
           <StudentRadarCard 
             title="Bài tập trên lớp"
-            totalLabel={`Tổng: ${dashboardData?.metrics?.completed_exercises_count ?? 15}`}
+            totalLabel={`Tổng: ${dashboardData?.metrics?.classroom_completed_count ?? 0}`}
             scores={classroomRadarScores}
             selectedSubject={selectedSubject}
             onSelectSubject={handleSelectSubject}
@@ -126,8 +145,8 @@ export default function StudentDashboard() {
           {/* Row 3: Bài tập tạo sinh (Interactive Radar - Click to open full dialog modal) */}
           <StudentRadarCard 
             title="Bài tập tạo sinh"
-            totalLabel={`Tổng: ${dashboardData?.metrics?.study_time_minutes ? Math.round(dashboardData.metrics.study_time_minutes / 60) : 12}`}
-            scores={[7.8, 8.5, 7.2, 8.0, 6.0, 8.5]}
+            totalLabel={`Tổng: ${dashboardData?.metrics?.ai_completed_count ?? 0}`}
+            scores={aiRadarScores}
             selectedSubject={selectedSubject}
             onSelectSubject={handleSelectSubject}
           />

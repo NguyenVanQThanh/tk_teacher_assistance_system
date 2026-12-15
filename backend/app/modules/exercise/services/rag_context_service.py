@@ -2,8 +2,8 @@
 # Description: Builds the labeled RAG context (SGK textbook + teacher documents) fed to the AI exercise generator.
 # Created At: 2026-11-11
 # Created By: AI Agent
-# Updated At: 2026-11-13
-# Updated By: AI Agent
+# Updated At: 2026-12-15
+# Updated By: Tam Khang
 
 import logging
 import re
@@ -50,21 +50,24 @@ class RagContextService:
         role_name: str,
         class_id: Optional[UUID],
         document_ids: Optional[Sequence[UUID]] = None,
+        chapters: Optional[Sequence[str]] = None,
     ) -> Tuple[str, List[dict]]:
         """
         Return (context, sources); context is "" and sources [] when nothing is found or retrieval fails.
 
-        SGK is always searched (filtered by grade and subject). Teacher documents are added as follows:
-        Teacher/Admin -> only the documents they picked; Student -> documents of teachers who teach the same
-        subject in the student's class (same subject only). Retrieval runs inside a savepoint so a SQL failure
-        cannot poison the caller's transaction.
+        SGK is always searched (filtered by grade, subject, and optionally selected chapters). Teacher documents
+        are added as follows: Teacher/Admin -> only the documents they picked; Student -> documents of teachers
+        who teach the same subject in the student's class (same subject only). Retrieval runs inside a savepoint
+        so a SQL failure cannot poison the caller's transaction.
         """
         try:
             with db.begin_nested():
                 queries = RagRetrievalService.expand_query(topic_prompt)
                 chunks: List[RagChunk] = []
                 for q in queries:
-                    chunks += RagRetrievalService.search_sgk(db, q, subject_name, grade_name, k=SGK_K_PER_QUERY)
+                    chunks += RagRetrievalService.search_sgk(
+                        db, q, subject_name, grade_name, k=SGK_K_PER_QUERY, chapters=chapters or None
+                    )
 
                 doc_kwargs = cls._teacher_scope(db, role_name, subject_id, class_id, document_ids)
                 if doc_kwargs is not None:

@@ -2,16 +2,14 @@
 // Description: Teacher Grading & Feedback management page with submission metrics, multi-criteria filtering, submission roster table, and interactive grading modal.
 // Created At: 2026-09-01
 // Created By: Tam Khang
-// Updated At: 2026-12-13
+// Updated At: 2026-12-15
 // Updated By: Tam Khang
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { 
   ChevronRight, 
   Search, 
-  Download, 
   Inbox, 
-  FileText, 
   CheckCircle2, 
   Clock, 
   AlertTriangle, 
@@ -412,59 +410,6 @@ export default function TeacherGradingPage() {
     return filteredSubmissions.slice(startIndex, startIndex + itemsPerPage);
   }, [filteredSubmissions, currentPage, itemsPerPage]);
 
-  // Server-side report (CSV / PDF) with the same role scoping as the list
-  const handleExportServer = async (format) => {
-    try {
-      const blob = await attemptsApi.exportReport({ format });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `grading_report_${new Date().toISOString().slice(0, 10)}.${format}`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-      setToastMessage(`Đã xuất báo cáo ${format.toUpperCase()} thành công!`);
-    } catch (err) {
-      setToastMessage('Lỗi khi xuất báo cáo.');
-    }
-    setTimeout(() => setToastMessage(null), 3500);
-  };
-
-  const handleExportReport = () => {
-    try {
-      const headers = ['Mã bài làm', 'Họ và tên học sinh', 'Lớp', 'Môn học', 'Đề bài', 'Điểm số', 'Trạng thái', 'Nhận xét', 'Thời gian nộp'];
-      const rows = filteredSubmissions.map((s) => [
-        `"${s.id || s.attempt_id || ''}"`,
-        `"${(s.studentName || '').replace(/"/g, '""')}"`,
-        `"${(s.className || '').replace(/"/g, '""')}"`,
-        `"${(s.subjectName || s.subject || '').replace(/"/g, '""')}"`,
-        `"${(s.exerciseTitle || '').replace(/"/g, '""')}"`,
-        `"${s.score !== null && s.score !== undefined ? s.score : ''}"`,
-        `"${(s.statusLabel || s.status || '').replace(/"/g, '""')}"`,
-        `"${(s.feedback || '').replace(/"/g, '""')}"`,
-        `"${(s.submittedTime || '').replace(/"/g, '""')}"`
-      ]);
-
-      const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\r\n');
-      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.setAttribute('href', url);
-      link.setAttribute('download', `Bang_Diem_Hoc_Sinh_${new Date().toISOString().slice(0, 10)}.csv`);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-
-      setToastMessage('Đã xuất file bảng điểm (Excel/CSV) thành công!');
-    } catch (err) {
-      console.error('Export error:', err);
-      setToastMessage('Lỗi khi xuất bảng điểm.');
-    }
-    setTimeout(() => setToastMessage(null), 3500);
-  };
-
   return (
     <div className="grading-content-area">
           {/* Toast Notification */}
@@ -482,27 +427,9 @@ export default function TeacherGradingPage() {
             <span className="breadcrumb-current">Chấm điểm & Phản hồi</span>
           </div>
 
-          {/* Page Title & Actions */}
+          {/* Page Title */}
           <div className="grading-header-row">
             <h1 className="grading-page-title">Quản lý Chấm điểm</h1>
-            <div style={{ display: 'flex', gap: 8 }}>
-            <button 
-              type="button" 
-              className="btn-export-report"
-              onClick={handleExportReport}
-            >
-              <Download size={16} />
-              <span>Xuất CSV</span>
-            </button>
-            <button 
-              type="button" 
-              className="btn-export-report"
-              onClick={() => handleExportServer('pdf')}
-            >
-              <FileText size={16} />
-              <span>Xuất PDF</span>
-            </button>
-            </div>
           </div>
 
           {/* 3 Redefined Metric Summary Cards as requested */}

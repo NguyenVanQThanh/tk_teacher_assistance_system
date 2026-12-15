@@ -2,7 +2,7 @@
 // Description: Multi-subject radar distribution card for students with centered total count badge matching mockup.
 // Created At: 2026-09-07
 // Created By: Tam Khang
-// Updated At: 2026-09-07
+// Updated At: 2026-12-15
 // Updated By: Tam Khang
 
 import React from 'react';
@@ -10,8 +10,8 @@ import './StudentRadarCard.css';
 
 export default function StudentRadarCard({
   title = 'Bài tập trên lớp',
-  totalLabel = 'Tổng: 15',
-  scores = [8.5, 7.5, 8.0, 7.0, 6.0, 7.5],
+  totalLabel = 'Tổng: 0',
+  scores = [0, 0, 0, 0, 0, 0],
   maxScore = 10,
   size = 220,
   selectedSubject = null,

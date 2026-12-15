@@ -3,7 +3,7 @@ File Name: CreateExerciseModal.css
 Description: Stylesheet for Exercise Creation Modal supporting 3-Card Selection, AI Exercise Generation with Multi-Select Dropdown, and File Upload.
 Created At: 2026-08-30
 Created By: Tam Khang
-Updated At: 2026-09-13
+Updated At: 2026-12-15
 Updated By: Tam Khang
 */
 
@@ -25,6 +25,7 @@ Updated By: Tam Khang
 .creation-modal-wrapper {
   width: 760px;
   max-width: 94vw;
+  max-height: 92vh;
   background-color: #FFFFFF;
   border-radius: 16px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.18), 0 4px 16px rgba(0, 0, 0, 0.06);
@@ -193,6 +194,9 @@ Updated By: Tam Khang
 .ai-creation-view {
   display: flex;
   flex-direction: column;
+  max-height: 92vh;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .ai-modal-content {
@@ -200,6 +204,10 @@ Updated By: Tam Khang
   display: flex;
   flex-direction: column;
   gap: 20px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 /* Section Header */

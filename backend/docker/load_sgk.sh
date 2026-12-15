@@ -3,8 +3,8 @@
 # Description: One-time load of the SGK RAG data: chunks from vectors.dump and figure images from images.tar.
 # Created At: 2026-11-12
 # Created By: AI Agent
-# Updated At: 2026-11-12
-# Updated By: AI Agent
+# Updated At: 2026-12-15
+# Updated By: Tam Khang
 #
 # Inputs (mounted read-only at /sgk_data, override with SGK_DATA_DIR):
 #   vectors.dump  pg_dump custom-format file with the `chunks` table (pg16)
@@ -33,6 +33,8 @@ if [ -f "$DATA_DIR/vectors.dump" ]; then
   else
     echo "load_sgk: chunks already has $rows rows, skip restore"
   fi
+  echo "load_sgk: ensuring SGK chapter headings are backfilled"
+  python -m app.scripts.backfill_sgk_chapters || true
 fi
 
 if [ -f "$DATA_DIR/images.tar" ] && [ -z "$(ls -A "$IMG_DIR" 2>/dev/null)" ]; then

@@ -2,8 +2,8 @@
 // Description: Multi-method Exercise Creation Modal supporting Direct Manual, Multi-file Upload (Question File & Separate Answer Key), and AI Generation.
 // Created At: 2026-08-30
 // Created By: Tam Khang
-// Updated At: 2026-11-15
-// Updated By: AI Agent
+// Updated At: 2026-12-15
+// Updated By: Tam Khang
 
 import { subjectAllowsPart3, PART3_NOT_SUPPORTED_MESSAGE } from '../../utils/subjectParts';
 import React, { useState, useRef, useEffect, useMemo } from 'react';
@@ -30,7 +30,7 @@ import {
   Lock
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { exercisesApi, subjectsApi, documentsApi } from '../../services/api';
+import { exercisesApi, subjectsApi, documentsApi, aiExercisesApi } from '../../services/api';
 import './CreateExerciseModal.css';
 import { getErrorMessage } from '../../utils/errorMessages';
 
@@ -92,6 +92,13 @@ export default function CreateExerciseModal({ isOpen, onClose, onCreateSuccess }
 
   // Available Documents in the teacher's repository (loaded from BE API)
   const [availableDocuments, setAvailableDocuments] = useState([]);
+
+  // SGK textbook chapters for selected grade & subject (synced with DB)
+  const MAX_SGK_CHAPTERS = 10;
+  const [sgkChapters, setSgkChapters] = useState([]);
+  const [selectedSgkChapters, setSelectedSgkChapters] = useState([]);
+  const [sgkChaptersLoading, setSgkChaptersLoading] = useState(false);
+  const [sgkChaptersError, setSgkChaptersError] = useState('');
 
   // Selected Documents for AI Context
   const [selectedDocIds, setSelectedDocIds] = useState([]);
@@ -178,6 +185,61 @@ export default function CreateExerciseModal({ isOpen, onClose, onCreateSuccess }
     return () => { isMounted = false; };
   }, [isOpen, grade, subject]);
 
+  // Load SGK textbook chapters whenever subject or grade (10-12) changes
+  useEffect(() => {
+    if (!isOpen || !subject || !grade) {
+      setSgkChapters([]);
+      setSelectedSgkChapters([]);
+      setSgkChaptersError('');
+      return undefined;
+    }
+    let isMounted = true;
+    async function loadSgkChapters() {
+      try {
+        setSgkChaptersLoading(true);
+        setSgkChaptersError('');
+        const list = await aiExercisesApi.getTeacherChapters(subject, Number(grade));
+        if (isMounted) {
+          setSgkChapters(Array.isArray(list) ? list : []);
+          setSelectedSgkChapters([]);
+        }
+      } catch (err) {
+        if (isMounted) {
+          setSgkChapters([]);
+          setSelectedSgkChapters([]);
+          setSgkChaptersError(getErrorMessage(err, 'Không thể tải danh sách chương SGK.'));
+        }
+      } finally {
+        if (isMounted) setSgkChaptersLoading(false);
+      }
+    }
+    loadSgkChapters();
+    return () => { isMounted = false; };
+  }, [isOpen, grade, subject]);
+
+  const toggleSgkChapter = (chapterName) => {
+    setSelectedSgkChapters((prev) => {
+      if (prev.includes(chapterName)) {
+        return prev.filter((c) => c !== chapterName);
+      }
+      if (prev.length >= MAX_SGK_CHAPTERS) {
+        showToast(`Chỉ có thể chọn tối đa ${MAX_SGK_CHAPTERS} chương SGK.`, 'warning', 'Giới hạn chọn chương');
+        return prev;
+      }
+      return [...prev, chapterName];
+    });
+  };
+
+  // Lock background page scroll while the modal is open
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isOpen]);
+
   // Clear pending toast/close timers when the component unmounts
   useEffect(() => () => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -227,6 +289,7 @@ export default function CreateExerciseModal({ isOpen, onClose, onCreateSuccess }
       shortAnswer: { recognize: 0, understand: 0, apply: 0 }
     });
     setSelectedDocIds([]);
+    setSelectedSgkChapters([]);
     setAiResult(null);
     setAiFailed(false);
     setIsDocDropdownOpen(false);
@@ -312,6 +375,7 @@ export default function CreateExerciseModal({ isOpen, onClose, onCreateSuccess }
         duration_minutes: 45,
       };
       if (selectedDocIds.length > 0) payload.document_ids = selectedDocIds;
+      if (selectedSgkChapters.length > 0) payload.chapters = selectedSgkChapters;
       const p1 = questionCounts.mcq.recognize + questionCounts.mcq.understand + questionCounts.mcq.apply;
       const p2 = questionCounts.tf.recognize + questionCounts.tf.understand + questionCounts.tf.apply;
       const p3 = questionCounts.shortAnswer.recognize + questionCounts.shortAnswer.understand + questionCounts.shortAnswer.apply;
@@ -801,11 +865,68 @@ export default function CreateExerciseModal({ isOpen, onClose, onCreateSuccess }
                 </div>
               </div>
 
-              {/* SECTION 2: Chọn tài liệu tham khảo */}
+              {/* SECTION 2A: Chọn chương SGK (đồng bộ theo khối 10, 11, 12 giống dashboard học sinh) */}
               <div className="ai-config-section">
                 <div className="ai-section-header">
                   <BookOpen size={18} className="ai-section-icon" />
-                  <span className="ai-section-title">Chọn tài liệu từ Kho tài liệu (Tham khảo nội dung)</span>
+                  <span className="ai-section-title">
+                    Học liệu SGK {selectedSubjectName ? `(${selectedSubjectName} - Khối ${grade})` : `(Khối ${grade})`} — Chọn tối đa {MAX_SGK_CHAPTERS} chương
+                  </span>
+                </div>
+
+                {!subject ? (
+                  <p style={{ fontSize: 12, color: '#6b7280', margin: 0 }}>Hãy chọn môn học và khối lớp để xem danh sách chương SGK.</p>
+                ) : sgkChaptersLoading ? (
+                  <p style={{ fontSize: 12, color: '#6b7280', margin: 0 }}>Đang tải danh sách chương SGK...</p>
+                ) : sgkChaptersError ? (
+                  <p style={{ fontSize: 12, color: '#dc2626', margin: 0 }}>{sgkChaptersError}</p>
+                ) : sgkChapters.length === 0 ? (
+                  <p style={{ fontSize: 12, color: '#6b7280', margin: 0 }}>Môn học này chưa có dữ liệu chương trong SGK cho Khối {grade}.</p>
+                ) : (
+                  <div
+                    data-testid="teacher-ai-chapter-list"
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                      maxHeight: 200,
+                      overflowY: 'auto',
+                      padding: '10px 12px',
+                      border: '1px solid #e5e7eb',
+                      borderRadius: 10,
+                      background: '#fafafa',
+                    }}
+                  >
+                    {sgkChapters.map((c) => (
+                      <label
+                        key={`${c.doc_id}-${c.chapter}`}
+                        style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 13, cursor: 'pointer' }}
+                      >
+                        <input
+                          type="checkbox"
+                          style={{ marginTop: 3 }}
+                          checked={selectedSgkChapters.includes(c.chapter)}
+                          onChange={() => toggleSgkChapter(c.chapter)}
+                        />
+                        <span>
+                          <span style={{ fontWeight: 500, color: '#111827' }}>{c.chapter}</span>
+                          {Array.isArray(c.lessons) && c.lessons.length > 0 && (
+                            <span style={{ display: 'block', fontSize: 11, color: '#6b7280', marginTop: 2 }}>
+                              {c.lessons.join(' · ')}
+                            </span>
+                          )}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* SECTION 2B: Chọn tài liệu tham khảo từ Kho tài liệu */}
+              <div className="ai-config-section">
+                <div className="ai-section-header">
+                  <BookOpen size={18} className="ai-section-icon" />
+                  <span className="ai-section-title">Chọn tài liệu từ Kho tài liệu (Tùy chọn bổ sung)</span>
                 </div>
 
                 <div className="doc-select-custom-wrapper" ref={docDropdownRef}>

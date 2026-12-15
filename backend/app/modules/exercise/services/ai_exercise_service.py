@@ -137,6 +137,17 @@ class AiExerciseService:
         doc_ids = RagRetrievalService.resolve_sgk_filter(self.db, subject.subject_name, grade)
         return RagRetrievalService.list_chapters(self.db, doc_ids)
 
+    def teacher_chapters(self, subject_id: uuid.UUID, grade: int) -> List[Dict[str, Any]]:
+        """List textbook chapters and lessons for a subject and grade (10-12) for teacher/admin AI creation."""
+        subject = self.db.query(Subject).filter(
+            Subject.subject_id == subject_id,
+            Subject.status != "DELETED",
+        ).first()
+        if subject is None:
+            raise _err(status.HTTP_404_NOT_FOUND, "ERR-ACAD-SUBJECT_NOT_FOUND", "Subject not found.")
+        doc_ids = RagRetrievalService.resolve_sgk_filter(self.db, subject.subject_name, grade)
+        return RagRetrievalService.list_chapters(self.db, doc_ids)
+
     # ------------------------------------------------------------------ generation entry points
     def generate(self, user: User, payload: AiExerciseGenerateRequest) -> AiExerciseGenerateOut:
         """Teacher/Admin flow: class-wide assignment for a class the caller can access; nothing is auto-created."""
@@ -155,6 +166,7 @@ class AiExerciseService:
             role_name=get_user_role_name(self.db, user),
             class_id=class_obj.class_id if class_obj is not None else None,
             document_ids=payload.document_ids,
+            chapters=payload.chapters or None,
         )
         matrix = payload.matrix.as_dict() if payload.matrix else None
         counts = self._counts(matrix) if matrix else (payload.part1_count, payload.part2_count, payload.part3_count)
@@ -173,6 +185,7 @@ class AiExerciseService:
             "duration_minutes": payload.duration_minutes,
             "part1_count": counts[0], "part2_count": counts[1], "part3_count": counts[2],
             "matrix": matrix, "sources": sources,
+            "chapters": list(payload.chapters or []),
             "document_ids": [str(d) for d in (payload.document_ids or [])],
         }
         background_jobs.report("SAVING", 95)

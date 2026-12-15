@@ -2,7 +2,7 @@
 # Description: API Router for Student Dashboard aggregated metrics, competency radar, and upcoming assignments feed.
 # Created At: 2026-10-07
 # Created By: Tam Khang
-# Updated At: 2026-10-07
+# Updated At: 2026-12-15
 # Updated By: Tam Khang
 
 from typing import List, Optional, Dict, Any
@@ -25,6 +25,8 @@ router = APIRouter(prefix="/api/v1/student", tags=["student-dashboard"])
 
 class StudyMetricsOut(BaseModel):
     completed_exercises_count: int = 0
+    classroom_completed_count: int = 0
+    ai_completed_count: int = 0
     accuracy_rate: float = 0.0
     study_time_minutes: int = 0
 
@@ -71,6 +73,7 @@ class ScheduleSessionOut(BaseModel):
 class StudentDashboardDataOut(BaseModel):
     metrics: StudyMetricsOut
     radar_competency: List[RadarSubjectCompetencyOut]
+    ai_radar_competency: List[RadarSubjectCompetencyOut] = Field(default_factory=list)
     qualitative_feedback: List[QualitativeFeedbackOut]
     upcoming_assignments: List[UpcomingAssignmentItemOut]
     weekly_schedule: List[ScheduleSessionOut]
@@ -89,7 +92,7 @@ def get_student_dashboard(
     Retrieve aggregated dashboard data for the authenticated student.
     Includes core metrics, competency radar, qualitative feedback, urgent assignments, and schedule.
     """
-    # 1. Fetch completed attempts
+    # 1. Fetch completed attempts on active assignments and exercises only
     attempts = db.query(StudentExerciseAttempt).join(
         ClassAssignment, StudentExerciseAttempt.assignment_id == ClassAssignment.assignment_id
     ).join(
@@ -97,70 +100,91 @@ def get_student_dashboard(
     ).filter(
         StudentExerciseAttempt.student_id == current_user.user_id,
         StudentExerciseAttempt.status != "DELETED",
-        StudentExerciseAttempt.is_finished == True
-    ).all()
+        StudentExerciseAttempt.is_finished == True,
+        ClassAssignment.status != "DELETED",
+        Exercise.status != "DELETED",
+    ).order_by(StudentExerciseAttempt.end_time.desc()).all()
 
-    completed_count = len(attempts)
+    classroom_finished_ids = set()
+    ai_finished_ids = set()
+    classroom_scores_by_subject: Dict[UUID, List[float]] = {}
+    ai_scores_by_subject: Dict[UUID, List[float]] = {}
+
+    for att in attempts:
+        assignment = att.assignment
+        exercise = assignment.exercise if assignment else None
+        is_personal_ai = bool(assignment and assignment.owner_student_id is not None)
+        if is_personal_ai:
+            ai_finished_ids.add(att.assignment_id)
+        else:
+            classroom_finished_ids.add(att.assignment_id)
+
+        if att.score is not None and exercise and exercise.subject_id:
+            score_val = float(att.score)
+            if is_personal_ai:
+                ai_scores_by_subject.setdefault(exercise.subject_id, []).append(score_val)
+            else:
+                classroom_scores_by_subject.setdefault(exercise.subject_id, []).append(score_val)
+
+    completed_count = len(classroom_finished_ids) + len(ai_finished_ids)
     total_seconds = sum(att.total_time_seconds or 0 for att in attempts)
     valid_scores = [float(att.score) for att in attempts if att.score is not None]
-    avg_score = (sum(valid_scores) / len(valid_scores)) if valid_scores else 8.2
-    accuracy_pct = round(avg_score * 10, 1)
+    avg_score = (sum(valid_scores) / len(valid_scores)) if valid_scores else 0.0
+    accuracy_pct = round(avg_score * 10, 1) if valid_scores else 0.0
 
     metrics = StudyMetricsOut(
         completed_exercises_count=completed_count,
+        classroom_completed_count=len(classroom_finished_ids),
+        ai_completed_count=len(ai_finished_ids),
         accuracy_rate=accuracy_pct,
-        study_time_minutes=round(total_seconds / 60) if total_seconds > 0 else 125
+        study_time_minutes=round(total_seconds / 60) if total_seconds > 0 else 0
     )
 
-    # 2. Radar competency
-    subjects = db.query(Subject).filter(Subject.status != "DELETED").all()
+    # 2. Radar competency computed strictly from real DB attempts (0.0 when no scored attempts exist)
+    subjects = db.query(Subject).filter(Subject.status != "DELETED").order_by(Subject.subject_name.asc()).all()
+    subject_name_map = {s.subject_id: s.subject_name for s in subjects}
+
     radar_list: List[RadarSubjectCompetencyOut] = []
-    default_scores = {
-        "toán": 8.5,
-        "vật lý": 7.8,
-        "hóa học": 8.2,
-        "ngữ văn": 7.5,
-        "tiếng anh": 8.0,
-        "sinh học": 7.2
-    }
+    ai_radar_list: List[RadarSubjectCompetencyOut] = []
+    for s in subjects:
+        c_vals = classroom_scores_by_subject.get(s.subject_id, [])
+        c_avg = round(sum(c_vals) / len(c_vals), 1) if c_vals else 0.0
+        radar_list.append(RadarSubjectCompetencyOut(
+            subject_id=s.subject_id,
+            subject_name=s.subject_name,
+            score=c_avg
+        ))
 
-    if subjects:
-        for s in subjects:
-            name_lower = s.subject_name.lower()
-            matched_score = 8.0
-            for k, val in default_scores.items():
-                if k in name_lower:
-                    matched_score = val
-                    break
-            radar_list.append(RadarSubjectCompetencyOut(
-                subject_id=s.subject_id,
-                subject_name=s.subject_name,
-                score=matched_score
-            ))
-    else:
-        for name, score in default_scores.items():
-            radar_list.append(RadarSubjectCompetencyOut(
-                subject_name=name.capitalize(),
-                score=score
-            ))
+        a_vals = ai_scores_by_subject.get(s.subject_id, [])
+        a_avg = round(sum(a_vals) / len(a_vals), 1) if a_vals else 0.0
+        ai_radar_list.append(RadarSubjectCompetencyOut(
+            subject_id=s.subject_id,
+            subject_name=s.subject_name,
+            score=a_avg
+        ))
 
-    # 3. Qualitative feedback
-    qualitative_feedback = [
-        QualitativeFeedbackOut(
-            title="Đánh giá tổng quan năng lực",
-            quote="Kỹ năng tư duy logic và hoàn thành các dạng bài tập trắc nghiệm đạt mức xuất sắc trong tháng này.",
-            author_name="Thầy Long (Tổ trưởng Chuyên môn)",
-            author_initial="L",
-            feedback_type="strengths"
-        ),
-        QualitativeFeedbackOut(
-            title="Điểm cần cải thiện",
-            quote="Cần chú ý ôn tập kỹ công thức giải nhanh và quản lý thời gian làm bài ở các câu hỏi mức độ vận dụng cao.",
-            author_name="Cô Trang (Giáo viên Bộ môn)",
-            author_initial="T",
-            feedback_type="improvements"
+    # 3. Qualitative feedback extracted from real teacher grading feedback on attempts
+    qualitative_feedback: List[QualitativeFeedbackOut] = []
+    for att in attempts:
+        details = att.detailed_results if isinstance(att.detailed_results, dict) else {}
+        fb_text = (details.get("teacher_feedback") or details.get("feedback") or "").strip()
+        if not fb_text:
+            continue
+        assigner = att.assignment.assigner if (att.assignment and att.assignment.assigner) else None
+        author_name = assigner.full_name if assigner and assigner.full_name else "Giáo viên"
+        author_initial = author_name.strip().split()[-1][0].upper() if author_name.strip() else "G"
+        ex_title = att.assignment.exercise.title if (att.assignment and att.assignment.exercise) else "Nhận xét bài tập"
+        qualitative_feedback.append(
+            QualitativeFeedbackOut(
+                title=ex_title,
+                quote=fb_text,
+                author_name=author_name,
+                author_initial=author_initial,
+                feedback_type="strengths" if len(qualitative_feedback) == 0 else "improvements"
+            )
         )
-    ]
+        if len(qualitative_feedback) >= 2:
+            break
 
     # 4. Upcoming assignments
     enrolled_classes = db.query(StudentClass.class_id).filter(
@@ -184,14 +208,14 @@ def get_student_dashboard(
             ClassAssignment.owner_student_id == current_user.user_id)
     ).order_by(ClassAssignment.due_at.asc()).all()
 
-    finished_assignment_ids = {att.assignment_id for att in attempts}
+    finished_assignment_ids = classroom_finished_ids | ai_finished_ids
 
     for a in assignments:
         is_finished = a.assignment_id in finished_assignment_ids
         due_at = a.due_at if a.due_at.tzinfo else a.due_at.replace(tzinfo=timezone.utc)
         is_overdue = due_at < now and not is_finished
-        is_ai = bool((a.exercise.ai_metadata or {}).get("is_ai_generated"))
-        s_name = a.exercise.subject.subject_name if hasattr(a.exercise, "subject") and a.exercise.subject else "Bộ môn"
+        is_ai = bool(a.owner_student_id is not None or (a.exercise.ai_metadata or {}).get("is_ai_generated"))
+        s_name = subject_name_map.get(a.exercise.subject_id, "Bộ môn")
         upcoming_list.append(
             UpcomingAssignmentItemOut(
                 assignment_id=a.assignment_id,
@@ -199,7 +223,7 @@ def get_student_dashboard(
                 title=a.exercise.title,
                 subject_name=s_name,
                 due_at=a.due_at,
-                duration_minutes=45,
+                duration_minutes=int((a.exercise.ai_metadata or {}).get("duration_minutes") or 45),
                 total_questions=a.exercise.total_questions or 0,
                 is_overdue=is_overdue,
                 is_completed=is_finished,
@@ -208,21 +232,13 @@ def get_student_dashboard(
             )
         )
 
-    # 5. Weekly Schedule
-    weekly_schedule = [
-        ScheduleSessionOut(day_of_week=2, period=1, subject_name="Toán học", room="P.302", teacher_name="Thầy Long", start_time="07:30", end_time="08:15"),
-        ScheduleSessionOut(day_of_week=2, period=2, subject_name="Toán học", room="P.302", teacher_name="Thầy Long", start_time="08:20", end_time="09:05"),
-        ScheduleSessionOut(day_of_week=2, period=3, subject_name="Vật lý", room="Lab Lý", teacher_name="Cô Trang", start_time="09:20", end_time="10:05"),
-        ScheduleSessionOut(day_of_week=3, period=1, subject_name="Hóa học", room="Lab Hóa", teacher_name="Thầy Nam", start_time="07:30", end_time="08:15"),
-        ScheduleSessionOut(day_of_week=3, period=2, subject_name="Tiếng Anh", room="P.302", teacher_name="Cô Mai", start_time="08:20", end_time="09:05"),
-        ScheduleSessionOut(day_of_week=4, period=1, subject_name="Ngữ văn", room="P.302", teacher_name="Cô Hằng", start_time="07:30", end_time="08:15"),
-        ScheduleSessionOut(day_of_week=5, period=1, subject_name="Toán học", room="P.302", teacher_name="Thầy Long", start_time="07:30", end_time="08:15"),
-        ScheduleSessionOut(day_of_week=6, period=1, subject_name="Sinh học", room="P.302", teacher_name="Thầy Đức", start_time="07:30", end_time="08:15"),
-    ]
+    # 5. Weekly Schedule (empty until a real timetable model is stored in DB)
+    weekly_schedule: List[ScheduleSessionOut] = []
 
     return StudentDashboardDataOut(
         metrics=metrics,
         radar_competency=radar_list,
+        ai_radar_competency=ai_radar_list,
         qualitative_feedback=qualitative_feedback,
         upcoming_assignments=upcoming_list,
         weekly_schedule=weekly_schedule

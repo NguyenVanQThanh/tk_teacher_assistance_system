@@ -3,7 +3,7 @@
 #              plus the student-safe sanitized "paper" of an owned attempt.
 # Created At: 2026-08-05
 # Created By: Tam Khang
-# Updated At: 2026-12-13
+# Updated At: 2026-12-15
 # Updated By: Tam Khang
 
 import secrets
@@ -14,9 +14,11 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 from app.modules.notification import service as notification_service
 
-from models.models import User, Subject, Exercise, ClassAssignment, StudentClass, StudentExerciseAttempt
+from models.models import User, Subject, Exercise, Question, ClassAssignment, StudentClass, StudentExerciseAttempt
 from app.modules.exercise.schemas import (
-    AttemptSubmitRequest, AttemptListItemOut, AttemptGradeUpdateRequest, AssignmentTakingOut, AttemptOut
+    AttemptSubmitRequest, AttemptListItemOut, AttemptGradeUpdateRequest, AssignmentTakingOut, AttemptOut,
+    StudentAnalyticsOut, StudentSubjectAnalyticsOut, StudentAssignmentRecordOut,
+    StudentAttemptSummaryOut, StudentCognitiveScoresOut
 )
 from app.modules.exercise.repository import AttemptRepository, AssignmentRepository
 from app.modules.exercise.services.assignment_service import AssignmentService, open_attempt_deadline
@@ -721,5 +723,383 @@ class AttemptService:
             score_distribution=distribution,
             by_class=by_class,
             recent_submissions=attempts[:10]
+        )
+
+    @staticmethod
+    def _normalize_cognitive_level(difficulty: Optional[str]) -> Optional[str]:
+        """Map question difficulty string to one of recognition, comprehension, or application."""
+        raw = (difficulty or "").strip().lower().replace("_", "").replace(" ", "")
+        if not raw:
+            return None
+        if any(k in raw for k in ("nhanbiet", "nhậnbiết", "know", "easy", "nb")):
+            return "recognition"
+        if any(k in raw for k in ("thonghieu", "thônghiểu", "comp", "understand", "medium", "th")):
+            return "comprehension"
+        if any(k in raw for k in ("vandung", "vậndụng", "apply", "app", "hard", "advanced", "vd")):
+            return "application"
+        return None
+
+    @staticmethod
+    def _compute_cognitive_scores(buckets: dict) -> StudentCognitiveScoresOut:
+        """Convert {level: [correct, total]} counters into 0-10 accuracy scores."""
+        def calc(key: str) -> Optional[float]:
+            correct, total = buckets.get(key, (0, 0))
+            if total <= 0:
+                return None
+            return round((correct / total) * 10.0, 1)
+
+        return StudentCognitiveScoresOut(
+            recognition=calc("recognition"),
+            comprehension=calc("comprehension"),
+            application=calc("application"),
+        )
+
+    def get_student_analytics(
+        self,
+        student_id: UUID,
+        current_user: User,
+        class_id: Optional[UUID] = None,
+    ) -> StudentAnalyticsOut:
+        """Aggregate real classroom and AI self-practice analytics for a student with RBAC scoping."""
+        role_name = get_user_role_name(self.db, current_user)
+        role_lower = (role_name or "").lower()
+        from app.modules.auth.access_policy import is_teacher
+
+        # 1. Enforce RBAC scoping
+        if role_lower == "student":
+            if student_id != current_user.user_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={
+                        "code": "ERR-EXE-ATTEMPT_ACCESS_DENIED",
+                        "message": "You can only view your own analytics."
+                    }
+                )
+            enrolled_ids = [
+                row[0] for row in self.db.query(StudentClass.class_id).filter(
+                    StudentClass.student_id == student_id,
+                    StudentClass.status != "DELETED"
+                ).all()
+            ]
+            target_class_ids = [class_id] if (class_id and class_id in enrolled_ids) else enrolled_ids
+        elif is_teacher(role_name):
+            accessible_class_ids = get_accessible_class_ids(self.db, current_user, role_name) or []
+            if class_id:
+                check_class_access(self.db, current_user, class_id, role_name=role_name)
+                target_class_ids = [class_id]
+            else:
+                enrolled_ids = [
+                    row[0] for row in self.db.query(StudentClass.class_id).filter(
+                        StudentClass.student_id == student_id,
+                        StudentClass.status != "DELETED"
+                    ).all()
+                ]
+                target_class_ids = [cid for cid in enrolled_ids if cid in accessible_class_ids]
+                if not target_class_ids:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail={
+                            "code": "ERR-ACAD-CLASS_ACCESS_DENIED",
+                            "message": "You do not have permission to view analytics for this student."
+                        }
+                    )
+        elif role_lower == "admin":
+            if class_id:
+                target_class_ids = [class_id]
+            else:
+                target_class_ids = [
+                    row[0] for row in self.db.query(StudentClass.class_id).filter(
+                        StudentClass.student_id == student_id,
+                        StudentClass.status != "DELETED"
+                    ).all()
+                ]
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "ERR-EXE-ATTEMPT_ACCESS_DENIED",
+                    "message": "Access denied."
+                }
+            )
+
+        # 2. Load subjects map
+        active_subjects = self.db.query(Subject).filter(Subject.status != "DELETED").order_by(Subject.subject_name.asc()).all()
+        subject_name_by_id = {s.subject_id: s.subject_name for s in active_subjects}
+
+        # 3. Load active classroom assignments for target class(es)
+        classroom_assignments_db = []
+        if target_class_ids:
+            classroom_assignments_db = (
+                self.db.query(ClassAssignment)
+                .join(Exercise, ClassAssignment.exercise_id == Exercise.exercise_id)
+                .filter(
+                    ClassAssignment.class_id.in_(target_class_ids),
+                    ClassAssignment.owner_student_id.is_(None),
+                    ClassAssignment.status != "DELETED",
+                    Exercise.status != "DELETED",
+                )
+                .order_by(ClassAssignment.assigned_at.desc())
+                .all()
+            )
+
+        # 4. Load student's personal AI self-practice assignments
+        ai_assignments_db = (
+            self.db.query(ClassAssignment)
+            .join(Exercise, ClassAssignment.exercise_id == Exercise.exercise_id)
+            .filter(
+                ClassAssignment.owner_student_id == student_id,
+                ClassAssignment.status != "DELETED",
+                Exercise.status != "DELETED",
+            )
+            .order_by(ClassAssignment.assigned_at.desc())
+            .all()
+        )
+
+        all_assignment_ids = [a.assignment_id for a in classroom_assignments_db] + [a.assignment_id for a in ai_assignments_db]
+
+        # 5. Load all non-deleted attempts by this student for these assignments
+        attempts_db = []
+        if all_assignment_ids:
+            attempts_db = (
+                self.db.query(StudentExerciseAttempt)
+                .filter(
+                    StudentExerciseAttempt.student_id == student_id,
+                    StudentExerciseAttempt.assignment_id.in_(all_assignment_ids),
+                    StudentExerciseAttempt.status != "DELETED",
+                )
+                .order_by(StudentExerciseAttempt.start_time.asc())
+                .all()
+            )
+
+        attempts_by_assignment = {}
+        exercise_ids_with_attempts = set()
+        for att in attempts_db:
+            attempts_by_assignment.setdefault(att.assignment_id, []).append(att)
+
+        assignment_by_id = {a.assignment_id: a for a in classroom_assignments_db}
+        for a in ai_assignments_db:
+            assignment_by_id[a.assignment_id] = a
+
+        for aid in attempts_by_assignment:
+            a_obj = assignment_by_id.get(aid)
+            if a_obj:
+                exercise_ids_with_attempts.add(a_obj.exercise_id)
+
+        # 6. Load question difficulty map for cognitive analysis
+        question_level_map = {}
+        if exercise_ids_with_attempts:
+            q_rows = self.db.query(Question.question_id, Question.difficulty).filter(
+                Question.exercise_id.in_(list(exercise_ids_with_attempts)),
+                Question.status != "DELETED",
+            ).all()
+            for qid, diff in q_rows:
+                lvl = self._normalize_cognitive_level(diff)
+                if lvl:
+                    question_level_map[str(qid)] = lvl
+
+        # Identify the single most recent unfinished unscored attempt (if any)
+        active_unfinished_id = None
+        unfinished_unscored = [
+            att for att in attempts_db
+            if not att.is_finished and att.score is None
+        ]
+        if unfinished_unscored:
+            latest_open = max(
+                unfinished_unscored,
+                key=lambda x: x.start_time or datetime.min.replace(tzinfo=timezone.utc),
+            )
+            active_unfinished_id = latest_open.assignment_id
+
+        # Helper to accumulate cognitive accuracy from a list of attempts
+        def accumulate_cognitive(bucket: dict, att_list: List[StudentExerciseAttempt]):
+            for att in att_list:
+                details = att.detailed_results
+                if not isinstance(details, dict):
+                    continue
+                q_items = details.get("questions")
+                if not isinstance(q_items, list):
+                    continue
+                for q_item in q_items:
+                    if not isinstance(q_item, dict):
+                        continue
+                    is_correct = q_item.get("is_correct")
+                    if is_correct is None:
+                        continue
+                    qid = str(q_item.get("question_id") or "")
+                    lvl = question_level_map.get(qid)
+                    if not lvl:
+                        continue
+                    c_cnt, t_cnt = bucket.get(lvl, (0, 0))
+                    bucket[lvl] = (c_cnt + (1 if is_correct else 0), t_cnt + 1)
+
+        # Per-subject accumulators
+        subject_acc = {}
+        for s in active_subjects:
+            subject_acc[s.subject_id] = {
+                "subject_id": s.subject_id,
+                "subject_name": s.subject_name,
+                "classroom_total": 0,
+                "classroom_completed": 0,
+                "classroom_best_scores": [],
+                "classroom_cog": {},
+                "ai_total": 0,
+                "ai_completed": 0,
+                "ai_best_scores": [],
+                "ai_cog": {},
+            }
+
+        def ensure_subject(sid: Optional[UUID]) -> dict:
+            if sid not in subject_acc:
+                subject_acc[sid] = {
+                    "subject_id": sid,
+                    "subject_name": subject_name_by_id.get(sid, "Khác"),
+                    "classroom_total": 0,
+                    "classroom_completed": 0,
+                    "classroom_best_scores": [],
+                    "classroom_cog": {},
+                    "ai_total": 0,
+                    "ai_completed": 0,
+                    "ai_best_scores": [],
+                    "ai_cog": {},
+                }
+            return subject_acc[sid]
+
+        overall_classroom_cog = {}
+        overall_ai_cog = {}
+        overall_classroom_best_scores = []
+        overall_ai_best_scores = []
+        classroom_completed_count = 0
+        ai_completed_count = 0
+
+        def build_records(assignments_list: List[ClassAssignment], is_ai_bucket: bool) -> List[StudentAssignmentRecordOut]:
+            nonlocal classroom_completed_count, ai_completed_count
+            records: List[StudentAssignmentRecordOut] = []
+            for a in assignments_list:
+                ex = a.exercise
+                sid = ex.subject_id if ex else None
+                sname = subject_name_by_id.get(sid, "Khác")
+                s_acc = ensure_subject(sid)
+
+                if is_ai_bucket:
+                    s_acc["ai_total"] += 1
+                else:
+                    s_acc["classroom_total"] += 1
+
+                att_list = attempts_by_assignment.get(a.assignment_id, [])
+                if not att_list:
+                    continue
+
+                scored_vals = [float(att.score) for att in att_list if att.score is not None]
+                finished_any = any(att.is_finished for att in att_list)
+                best_score = round(max(scored_vals), 2) if scored_vals else None
+                is_completed = bool(scored_vals or finished_any)
+
+                if is_completed:
+                    if is_ai_bucket:
+                        ai_completed_count += 1
+                        s_acc["ai_completed"] += 1
+                        if best_score is not None:
+                            overall_ai_best_scores.append(best_score)
+                            s_acc["ai_best_scores"].append(best_score)
+                    else:
+                        classroom_completed_count += 1
+                        s_acc["classroom_completed"] += 1
+                        if best_score is not None:
+                            overall_classroom_best_scores.append(best_score)
+                            s_acc["classroom_best_scores"].append(best_score)
+
+                if is_ai_bucket:
+                    accumulate_cognitive(overall_ai_cog, att_list)
+                    accumulate_cognitive(s_acc["ai_cog"], att_list)
+                else:
+                    accumulate_cognitive(overall_classroom_cog, att_list)
+                    accumulate_cognitive(s_acc["classroom_cog"], att_list)
+
+                if scored_vals or finished_any:
+                    status_label = "Đã hoàn thành"
+                elif active_unfinished_id == a.assignment_id:
+                    status_label = "Đang làm"
+                else:
+                    status_label = "Chưa hoàn thành"
+
+                records.append(
+                    StudentAssignmentRecordOut(
+                        assignment_id=a.assignment_id,
+                        exercise_id=a.exercise_id,
+                        title=ex.title if ex else "Bài tập",
+                        subject_id=sid,
+                        subject_name=sname,
+                        is_ai_generated=bool((ex.ai_metadata or {}).get("is_ai_generated")) if ex else is_ai_bucket,
+                        is_personal=a.owner_student_id is not None,
+                        is_exam=bool(ex and ex.exercise_kind == "EXAM"),
+                        attempts_count=len(att_list),
+                        attempts=[
+                            StudentAttemptSummaryOut(
+                                attempt_id=att.attempt_id,
+                                score=float(att.score) if att.score is not None else None,
+                                is_finished=att.is_finished,
+                                start_time=att.start_time,
+                                end_time=att.end_time,
+                            )
+                            for att in att_list
+                        ],
+                        best_score=best_score,
+                        status=status_label,
+                    )
+                )
+            return records
+
+        classroom_records = build_records(classroom_assignments_db, is_ai_bucket=False)
+        ai_records = build_records(ai_assignments_db, is_ai_bucket=True)
+
+        subjects_out: List[StudentSubjectAnalyticsOut] = []
+        for acc in subject_acc.values():
+            c_scores = acc["classroom_best_scores"]
+            a_scores = acc["ai_best_scores"]
+            c_avg = round(sum(c_scores) / len(c_scores), 2) if c_scores else None
+            a_avg = round(sum(a_scores) / len(a_scores), 2) if a_scores else None
+            combined = c_scores + a_scores
+            overall_avg = round(sum(combined) / len(combined), 2) if combined else None
+            subjects_out.append(
+                StudentSubjectAnalyticsOut(
+                    subject_id=acc["subject_id"],
+                    subject_name=acc["subject_name"],
+                    classroom_completed_count=acc["classroom_completed"],
+                    classroom_total_count=acc["classroom_total"],
+                    classroom_avg_score=c_avg,
+                    classroom_cognitive=self._compute_cognitive_scores(acc["classroom_cog"]),
+                    ai_completed_count=acc["ai_completed"],
+                    ai_total_count=acc["ai_total"],
+                    ai_avg_score=a_avg,
+                    ai_cognitive=self._compute_cognitive_scores(acc["ai_cog"]),
+                    overall_avg_score=overall_avg,
+                )
+            )
+
+        classroom_avg_score = (
+            round(sum(overall_classroom_best_scores) / len(overall_classroom_best_scores), 2)
+            if overall_classroom_best_scores
+            else None
+        )
+        ai_avg_score = (
+            round(sum(overall_ai_best_scores) / len(overall_ai_best_scores), 2)
+            if overall_ai_best_scores
+            else None
+        )
+
+        return StudentAnalyticsOut(
+            student_id=student_id,
+            class_id=class_id,
+            classroom_completed_count=classroom_completed_count,
+            classroom_total_count=len(classroom_assignments_db),
+            classroom_avg_score=classroom_avg_score,
+            classroom_cognitive=self._compute_cognitive_scores(overall_classroom_cog),
+            ai_completed_count=ai_completed_count,
+            ai_total_count=len(ai_assignments_db),
+            ai_avg_score=ai_avg_score,
+            ai_cognitive=self._compute_cognitive_scores(overall_ai_cog),
+            subjects=subjects_out,
+            classroom_assignments=classroom_records,
+            ai_assignments=ai_records,
         )
 

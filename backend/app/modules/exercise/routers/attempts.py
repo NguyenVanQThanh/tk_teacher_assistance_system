@@ -2,7 +2,7 @@
 # Description: API Router for StudentExerciseAttempt endpoints (F-EXE-03).
 # Created At: 2026-08-05
 # Created By: Tam Khang
-# Updated At: 2026-12-13
+# Updated At: 2026-12-15
 # Updated By: Tam Khang
 
 from typing import List, Optional
@@ -16,7 +16,7 @@ from app.modules.auth.dependencies import require_perm, get_current_user
 from app.modules.exercise.schemas import (
     AttemptStartOut, AttemptSubmitRequest, AttemptOut, AttemptListItemOut,
     AttemptGradeUpdateRequest, GradingDashboardOut, AnswerKeyUpdateRequest, RegradeOut,
-    AssignmentResultSummaryOut, AssignmentTakingOut, ExerciseOut
+    AssignmentResultSummaryOut, AssignmentTakingOut, ExerciseOut, StudentAnalyticsOut
 )
 from app.modules.exercise.services.attempt_service import AttemptService
 from app.modules.exercise.services.assignment_service import AssignmentService
@@ -245,3 +245,25 @@ def update_answer_key(
     Requires EXE_ASSIGNMENT_MANAGE permission.
     """
     return service.update_answer_key_and_regrade(exercise_id, payload.keys, current_user)
+
+
+@router.get(
+    "/api/v1/students/{student_id}/analytics",
+    response_model=StudentAnalyticsOut,
+    dependencies=[Depends(require_perm("EXE_ATTEMPT_VIEW"))]
+)
+def get_student_analytics(
+    student_id: UUID,
+    class_id: Optional[UUID] = Query(None, description="Optional class ID filter for classroom assignments"),
+    service: AttemptService = Depends(get_attempt_service),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Retrieve DB-backed performance analytics (classroom & AI assignments, cognitive levels,
+    and per-subject averages) for a student with RBAC scoping.
+    """
+    return service.get_student_analytics(
+        student_id=student_id,
+        current_user=current_user,
+        class_id=class_id,
+    )

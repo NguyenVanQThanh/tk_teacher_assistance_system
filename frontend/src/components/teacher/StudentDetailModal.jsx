@@ -2,7 +2,7 @@
 // Description: Full-screen modal presenting student performance analytics with multi-axis radar chart for homeroom classes or 3-axis cognitive competency radar for subject classes.
 // Created At: 2026-08-31
 // Created By: Tam Khang
-// Updated At: 2026-09-02
+// Updated At: 2026-12-15
 // Updated By: Tam Khang
 
 import useAcademicYear from '../../hooks/useAcademicYear';
@@ -24,9 +24,7 @@ import {
 import StudentTranscriptPrintModal from './StudentTranscriptPrintModal';
 import { getSubjectIdByName } from '../../utils/teacherSubjectHelper';
 import { attemptsApi } from '../../services/api';
-import { downloadGradebookCsv } from '../../utils/gradebookExport';
 import './StudentDetailModal.css';
-import toast from '../../components/common/toast';
 
 // Dynamic N-axis SVG Radar Chart Component (supports 3-criteria or 8-subject radar)
 function DynamicRadarChart({
@@ -230,438 +228,192 @@ export default function StudentDetailModal({
   const [scoreSortOrder, setScoreSortOrder] = useState('desc'); // 'desc' (cao đến thấp), 'asc', 'default'
   const [scoreRatingFilter, setScoreRatingFilter] = useState('all');
   const [showPrintModal, setShowPrintModal] = useState(false);
+  const [analytics, setAnalytics] = useState(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+
+  useEffect(() => {
+    let isMounted = true;
+    async function loadStudentAnalytics() {
+      if (!student?.id) return;
+      try {
+        setLoadingAnalytics(true);
+        const params = classInfo?.id ? { class_id: classInfo.id } : {};
+        const res = await attemptsApi.getStudentAnalytics(student.id, params);
+        if (isMounted) {
+          setAnalytics(res || null);
+        }
+      } catch (err) {
+        if (isMounted) {
+          setAnalytics(null);
+        }
+      } finally {
+        if (isMounted) {
+          setLoadingAnalytics(false);
+        }
+      }
+    }
+    loadStudentAnalytics();
+    return () => { isMounted = false; };
+  }, [student?.id, classInfo?.id]);
 
   const currentSubjectObj = subjectOptions.find(s => s.id === selectedSubject) || 
     (isHomeroom ? subjectOptions[0] : (subjectOptions.find(s => s.id === resolvedClassSubjectId) || subjectOptions[1]));
   
   const subjectName = currentSubjectObj.name;
-  const className = classInfo?.name || '12A1 - Toán nâng cao';
+  const className = classInfo?.name || 'Lớp học';
   const isAllSubjects = isHomeroom && selectedSubject === 'all';
 
   const initialName = student.name
     ? student.name.split(' ').map(n => n[0]).slice(-2).join('').toUpperCase()
     : 'HS';
 
-  // Base score for the current view
-  const baseScore = isAllSubjects 
-    ? (student.avgScore || 8.5)
-    : (student.subjectScores?.[selectedSubject] || student.avgScore || 8.5);
+  const SUBJECT_BADGE_COLORS = {
+    math: '#7C3AED',
+    physics: '#2563EB',
+    chemistry: '#059669',
+    english: '#0284C7',
+    literature: '#DC2626',
+    biology: '#16A34A',
+    informatics: '#9333EA',
+    history: '#D97706',
+    geography: '#0D9488',
+    civics: '#4F46E5',
+  };
 
-  // Multi-subject labels and values when 'all' is selected in homeroom
-  const allSubjectRadarLabels = ['Toán', 'Vật lý', 'Hóa học', 'Tiếng Anh', 'Ngữ văn', 'Sinh học', 'Lịch sử', 'Tin học'];
-  
-  const allSubjectClassroomRadarValues = [
-    student.subjectScores?.math || 9.2,
-    student.subjectScores?.physics || 8.8,
-    student.subjectScores?.chemistry || 8.5,
-    student.subjectScores?.english || 9.4,
-    student.subjectScores?.literature || 8.2,
-    student.subjectScores?.biology || 8.2,
-    student.subjectScores?.history || 8.7,
-    student.subjectScores?.informatics || 9.6
-  ];
+  // Map DB per-subject analytics by normalized subject key
+  const subjectStatsMap = useMemo(() => {
+    const map = {};
+    (analytics?.subjects || []).forEach((s) => {
+      const key = getSubjectIdByName(s.subject_name || '');
+      if (key) {
+        map[key] = s;
+      }
+    });
+    return map;
+  }, [analytics]);
 
-  const allSubjectAiRadarValues = [
-    (allSubjectClassroomRadarValues[0] * 0.98).toFixed(1),
-    (allSubjectClassroomRadarValues[1] * 0.97).toFixed(1),
-    (allSubjectClassroomRadarValues[2] * 0.98).toFixed(1),
-    (allSubjectClassroomRadarValues[3] * 0.99).toFixed(1),
-    (allSubjectClassroomRadarValues[4] * 0.96).toFixed(1),
-    (allSubjectClassroomRadarValues[5] * 0.97).toFixed(1),
-    (allSubjectClassroomRadarValues[6] * 0.98).toFixed(1),
-    (allSubjectClassroomRadarValues[7] * 0.99).toFixed(1),
-  ].map(Number);
+  const selectedSubjectStats = useMemo(() => {
+    if (isAllSubjects) return null;
+    return subjectStatsMap[selectedSubject] || null;
+  }, [isAllSubjects, selectedSubject, subjectStatsMap]);
 
-  // All 8 subjects matching radar axes for breakdown list display
-  const allSubjectBreakdownList = useMemo(() => [
-    { name: 'Toán học', classScore: allSubjectClassroomRadarValues[0], aiScore: allSubjectAiRadarValues[0], classDot: 'dot-purple', aiDot: 'dot-blue' },
-    { name: 'Vật lý', classScore: allSubjectClassroomRadarValues[1], aiScore: allSubjectAiRadarValues[1], classDot: 'dot-lavender', aiDot: 'dot-violet' },
-    { name: 'Hóa học', classScore: allSubjectClassroomRadarValues[2], aiScore: allSubjectAiRadarValues[2], classDot: 'dot-violet', aiDot: 'dot-lavender' },
-    { name: 'Tiếng Anh', classScore: allSubjectClassroomRadarValues[3], aiScore: allSubjectAiRadarValues[3], classDot: 'dot-sky', aiDot: 'dot-sky' },
-    { name: 'Ngữ văn', classScore: allSubjectClassroomRadarValues[4], aiScore: allSubjectAiRadarValues[4], classDot: 'dot-purple', aiDot: 'dot-blue' },
-    { name: 'Sinh học', classScore: allSubjectClassroomRadarValues[5], aiScore: allSubjectAiRadarValues[5], classDot: 'dot-lavender', aiDot: 'dot-violet' },
-    { name: 'Lịch sử', classScore: allSubjectClassroomRadarValues[6], aiScore: allSubjectAiRadarValues[6], classDot: 'dot-violet', aiDot: 'dot-sky' },
-    { name: 'Tin học', classScore: allSubjectClassroomRadarValues[7], aiScore: allSubjectAiRadarValues[7], classDot: 'dot-indigo', aiDot: 'dot-indigo' },
-  ], [allSubjectClassroomRadarValues, allSubjectAiRadarValues]);
+  // Multi-subject radar axes & DB-backed scores for homeroom all-subjects view
+  const radarSubjectDefs = useMemo(() => [
+    { id: 'math', shortLabel: 'Toán', fullName: 'Toán học', classDot: 'dot-purple', aiDot: 'dot-blue' },
+    { id: 'physics', shortLabel: 'Vật lý', fullName: 'Vật lý', classDot: 'dot-lavender', aiDot: 'dot-violet' },
+    { id: 'chemistry', shortLabel: 'Hóa học', fullName: 'Hóa học', classDot: 'dot-violet', aiDot: 'dot-lavender' },
+    { id: 'english', shortLabel: 'Tiếng Anh', fullName: 'Tiếng Anh', classDot: 'dot-sky', aiDot: 'dot-sky' },
+    { id: 'literature', shortLabel: 'Ngữ văn', fullName: 'Ngữ văn', classDot: 'dot-purple', aiDot: 'dot-blue' },
+    { id: 'biology', shortLabel: 'Sinh học', fullName: 'Sinh học', classDot: 'dot-lavender', aiDot: 'dot-violet' },
+    { id: 'history', shortLabel: 'Lịch sử', fullName: 'Lịch sử', classDot: 'dot-violet', aiDot: 'dot-sky' },
+    { id: 'informatics', shortLabel: 'Tin học', fullName: 'Tin học', classDot: 'dot-indigo', aiDot: 'dot-indigo' },
+  ], []);
 
-  // Single-subject 3-criteria values for Subject classes or single subject view
+  const allSubjectRadarLabels = useMemo(() => radarSubjectDefs.map((d) => d.shortLabel), [radarSubjectDefs]);
+
+  const allSubjectClassroomRadarValues = useMemo(
+    () => radarSubjectDefs.map((d) => subjectStatsMap[d.id]?.classroom_avg_score ?? 0),
+    [radarSubjectDefs, subjectStatsMap]
+  );
+
+  const allSubjectAiRadarValues = useMemo(
+    () => radarSubjectDefs.map((d) => subjectStatsMap[d.id]?.ai_avg_score ?? 0),
+    [radarSubjectDefs, subjectStatsMap]
+  );
+
+  const allSubjectBreakdownList = useMemo(
+    () => radarSubjectDefs.map((d) => ({
+      name: d.fullName,
+      classScore: subjectStatsMap[d.id]?.classroom_avg_score ?? null,
+      aiScore: subjectStatsMap[d.id]?.ai_avg_score ?? null,
+      classDot: d.classDot,
+      aiDot: d.aiDot,
+    })),
+    [radarSubjectDefs, subjectStatsMap]
+  );
+
+  // Single-subject 3-criteria cognitive values from real DB graded questions
+  const classroomCog = isAllSubjects ? analytics?.classroom_cognitive : selectedSubjectStats?.classroom_cognitive;
+  const aiCog = isAllSubjects ? analytics?.ai_cognitive : selectedSubjectStats?.ai_cognitive;
+
   const singleSubjectClassroomCriteria = [
-    parseFloat((baseScore * 1.02 > 10 ? 9.8 : (baseScore * 1.02)).toFixed(1)),
-    parseFloat((baseScore * 0.98).toFixed(1)),
-    parseFloat((baseScore * 0.94).toFixed(1))
+    classroomCog?.recognition ?? 0,
+    classroomCog?.comprehension ?? 0,
+    classroomCog?.application ?? 0,
   ];
 
   const singleSubjectAiCriteria = [
-    parseFloat((baseScore * 0.96).toFixed(1)),
-    parseFloat((baseScore * 0.92).toFixed(1)),
-    parseFloat((baseScore * 0.88).toFixed(1))
+    aiCog?.recognition ?? 0,
+    aiCog?.comprehension ?? 0,
+    aiCog?.application ?? 0,
   ];
 
-  // Specific completion counts & percent
+  // Real DB completion counts, average scores & cognitive breakdowns
+  const classroomAvgVal = isAllSubjects
+    ? (analytics?.classroom_avg_score ?? null)
+    : (selectedSubjectStats?.classroom_avg_score ?? null);
+
   const classroomScores = {
-    completedCount: isAllSubjects ? 42 : selectedSubject === 'math' ? 18 : selectedSubject === 'physics' ? 15 : 16,
-    totalCount: isAllSubjects ? 48 : 20,
-    avgPercent: Math.round(baseScore * 10),
-    recognition: (baseScore * 1.02 > 10 ? 9.8 : (baseScore * 1.02)).toFixed(1),
-    comprehension: (baseScore * 0.98).toFixed(1),
-    application: (baseScore * 0.94).toFixed(1),
+    completedCount: isAllSubjects
+      ? (analytics?.classroom_completed_count ?? 0)
+      : (selectedSubjectStats?.classroom_completed_count ?? 0),
+    totalCount: isAllSubjects
+      ? (analytics?.classroom_total_count ?? 0)
+      : (selectedSubjectStats?.classroom_total_count ?? 0),
+    avgScore: classroomAvgVal,
+    avgPercent: classroomAvgVal !== null ? Math.round(classroomAvgVal * 10) : null,
+    recognition: classroomCog?.recognition ?? null,
+    comprehension: classroomCog?.comprehension ?? null,
+    application: classroomCog?.application ?? null,
   };
+
+  const aiAvgVal = isAllSubjects
+    ? (analytics?.ai_avg_score ?? null)
+    : (selectedSubjectStats?.ai_avg_score ?? null);
 
   const aiScores = {
-    completedCount: isAllSubjects ? 36 : selectedSubject === 'math' ? 14 : selectedSubject === 'physics' ? 12 : 11,
-    avgPercent: Math.round(baseScore * 9.7),
-    recognition: (baseScore * 0.96).toFixed(1),
-    comprehension: (baseScore * 0.92).toFixed(1),
-    application: (baseScore * 0.88).toFixed(1),
+    completedCount: isAllSubjects
+      ? (analytics?.ai_completed_count ?? 0)
+      : (selectedSubjectStats?.ai_completed_count ?? 0),
+    avgScore: aiAvgVal,
+    avgPercent: aiAvgVal !== null ? Math.round(aiAvgVal * 10) : null,
+    recognition: aiCog?.recognition ?? null,
+    comprehension: aiCog?.comprehension ?? null,
+    application: aiCog?.application ?? null,
   };
 
-  const [realAttempts, setRealAttempts] = useState([]);
+  const formatScoreOutOfTen = (val) => (val !== null && val !== undefined ? `${Number(val).toFixed(1)}/10` : '--');
 
-  useEffect(() => {
-    let isMounted = true;
-    async function loadStudentAttempts() {
-      if (!student?.id) return;
-      try {
-        const res = await attemptsApi.getAttempts({ student_id: student.id, ...(classInfo?.id ? { class_id: classInfo.id } : {}) });
-        const items = Array.isArray(res) ? res : res?.items;
-        if (isMounted && Array.isArray(items)) {
-          setRealAttempts(items);
-        }
-      } catch (err) {
-        // Fallback to sample data
-      }
-    }
-    loadStudentAttempts();
-    return () => { isMounted = false; };
-  }, [student?.id, classInfo?.id]);
-
-  // Comprehensive Classroom Assignments list across all subjects
-  const mappedRealAssignments = useMemo(() => {
-    if (!realAttempts.length) return [];
+  const mapAssignmentRecord = (rec) => {
     const fmt = (d) => (d ? new Date(d).toLocaleString('vi-VN') : '--');
-    const groups = new Map();
-    realAttempts.forEach((att) => {
-      if (!groups.has(att.assignment_id)) groups.set(att.assignment_id, []);
-      groups.get(att.assignment_id).push(att);
-    });
-    const hasScore = (a) => a.score !== null && a.score !== undefined;
-    // A student does one exercise at a time: only the most recent unfinished, unscored attempt is in progress
-    const activeAttempt = [...realAttempts]
-      .filter((a) => !a.is_finished && !hasScore(a))
-      .sort((x, y) => new Date(y.start_time || 0) - new Date(x.start_time || 0))[0];
-    return [...groups.entries()].map(([assignmentId, list]) => {
-      const sorted = [...list].sort((x, y) => new Date(x.start_time || 0) - new Date(y.start_time || 0));
-      const scored = sorted.filter(hasScore);
-      const subjId = getSubjectIdByName(sorted[0].subject_name || '');
-      const isActive = !!activeAttempt && activeAttempt.assignment_id === assignmentId;
-      return {
-        id: assignmentId,
-        subjectId: subjId,
-        subjectName: sorted[0].subject_name || '--',
-        badgeColor: '#7C3AED',
-        title: sorted[0].assignment_title || sorted[0].exercise_title || 'Bài tập',
-        attemptsCount: sorted.length,
-        attemptsDetails: scored.map((a, i) => ({ attempt: i + 1, score: Number(a.score), submittedAt: fmt(a.end_time || a.start_time) })),
-        bestScore: scored.length ? Math.max(...scored.map((a) => Number(a.score))) : null,
-        status: scored.length ? 'Đã hoàn thành' : isActive ? 'Đang làm' : 'Chưa hoàn thành',
-      };
-    });
-  }, [realAttempts]);
+    const subjId = getSubjectIdByName(rec.subject_name || '');
+    const scoredAttempts = (rec.attempts || []).filter((a) => a.score !== null && a.score !== undefined);
+    return {
+      id: rec.assignment_id,
+      subjectId: subjId,
+      subjectName: rec.subject_name || '--',
+      badgeColor: SUBJECT_BADGE_COLORS[subjId] || '#7C3AED',
+      title: rec.title || 'Bài tập',
+      attemptsCount: rec.attempts_count || 0,
+      attemptsDetails: scoredAttempts.map((a, i) => ({
+        attempt: i + 1,
+        score: Number(a.score),
+        submittedAt: fmt(a.end_time || a.start_time),
+      })),
+      bestScore: rec.best_score !== null && rec.best_score !== undefined ? Number(rec.best_score) : null,
+      status: rec.status || 'Chưa hoàn thành',
+    };
+  };
 
-  const defaultMasterClassroomAssignments = [
-    {
-      id: 1,
-      subjectId: 'math',
-      subjectName: 'Toán',
-      badgeColor: '#7C3AED',
-      title: 'Kiểm tra 15p – Đạo hàm và ứng dụng',
-      attemptsCount: 2,
-      attemptsDetails: [
-        { attempt: 1, score: 7.5, submittedAt: '15/10/2023 14:30' },
-        { attempt: 2, score: 9.0, submittedAt: '16/10/2023 09:15' },
-      ],
-      bestScore: 9.0,
-      status: 'Đã hoàn thành',
-    },
-    {
-      id: 2,
-      subjectId: 'physics',
-      subjectName: 'Vật lý',
-      badgeColor: '#2563EB',
-      title: 'Kiểm tra 45p – Dao động điều hòa và sóng cơ',
-      attemptsCount: 1,
-      attemptsDetails: [
-        { attempt: 1, score: 8.8, submittedAt: '20/10/2023 10:15' },
-      ],
-      bestScore: 8.8,
-      status: 'Đã hoàn thành',
-    },
-    {
-      id: 3,
-      subjectId: 'chemistry',
-      subjectName: 'Hóa',
-      badgeColor: '#059669',
-      title: 'Bài tập về nhà – Este, Lipit và Chất béo',
-      attemptsCount: 2,
-      attemptsDetails: [
-        { attempt: 1, score: 8.0, submittedAt: '25/10/2023 19:30' },
-        { attempt: 2, score: 8.5, submittedAt: '26/10/2023 14:20' },
-      ],
-      bestScore: 8.5,
-      status: 'Đã hoàn thành',
-    },
-    {
-      id: 4,
-      subjectId: 'english',
-      subjectName: 'Tiếng Anh',
-      badgeColor: '#0284C7',
-      title: 'Kiểm tra 15p – Reading Comprehension Unit 3',
-      attemptsCount: 1,
-      attemptsDetails: [
-        { attempt: 1, score: 9.4, submittedAt: '02/11/2023 08:30' },
-      ],
-      bestScore: 9.4,
-      status: 'Đã hoàn thành',
-    },
-    {
-      id: 5,
-      subjectId: 'literature',
-      subjectName: 'Ngữ văn',
-      badgeColor: '#DC2626',
-      title: 'Bài tập tự luận – Phân tích tác phẩm Tây Tiến',
-      attemptsCount: 1,
-      attemptsDetails: [
-        { attempt: 1, score: 8.2, submittedAt: '08/11/2023 21:00' },
-      ],
-      bestScore: 8.2,
-      status: 'Đã hoàn thành',
-    },
-    {
-      id: 6,
-      subjectId: 'biology',
-      subjectName: 'Sinh học',
-      badgeColor: '#16A34A',
-      title: 'Kiểm tra 15p – Quy luật di truyền Men-đen',
-      attemptsCount: 2,
-      attemptsDetails: [
-        { attempt: 1, score: 7.8, submittedAt: '14/11/2023 15:40' },
-        { attempt: 2, score: 8.2, submittedAt: '15/11/2023 11:20' },
-      ],
-      bestScore: 8.2,
-      status: 'Đã hoàn thành',
-    },
-    {
-      id: 7,
-      subjectId: 'informatics',
-      subjectName: 'Tin học',
-      badgeColor: '#9333EA',
-      title: 'Bài tập thực hành – Lập trình Cấu trúc rẽ nhánh',
-      attemptsCount: 1,
-      attemptsDetails: [
-        { attempt: 1, score: 9.6, submittedAt: '18/11/2023 09:10' },
-      ],
-      bestScore: 9.6,
-      status: 'Đã hoàn thành',
-    },
-    {
-      id: 8,
-      subjectId: 'history',
-      subjectName: 'Lịch sử',
-      badgeColor: '#D97706',
-      title: 'Kiểm tra 45p – Lịch sử Việt Nam 1919-1930',
-      attemptsCount: 1,
-      attemptsDetails: [
-        { attempt: 1, score: 8.7, submittedAt: '22/11/2023 14:00' },
-      ],
-      bestScore: 8.7,
-      status: 'Đã hoàn thành',
-    },
-    {
-      id: 9,
-      subjectId: 'math',
-      subjectName: 'Toán',
-      badgeColor: '#7C3AED',
-      title: 'Bài tập về nhà – Hình học không gian Oxyz',
-      attemptsCount: 1,
-      attemptsDetails: [
-        { attempt: 1, score: 8.5, submittedAt: '26/11/2023 20:15' },
-      ],
-      bestScore: 8.5,
-      status: 'Đã hoàn thành',
-    },
-    {
-      id: 10,
-      subjectId: 'math',
-      subjectName: 'Toán',
-      badgeColor: '#7C3AED',
-      title: 'Kiểm tra 45p – Khảo sát hàm số và đồ thị',
-      attemptsCount: 1,
-      attemptsDetails: [
-        { attempt: 1, score: 9.2, submittedAt: '05/12/2023 08:00' },
-      ],
-      bestScore: 9.2,
-      status: 'Đã hoàn thành',
-    },
-    {
-      id: 11,
-      subjectId: 'math',
-      subjectName: 'Toán',
-      badgeColor: '#7C3AED',
-      title: 'Luyện tập chuyên đề – Nguyên hàm và Tích phân',
-      attemptsCount: 2,
-      attemptsDetails: [
-        { attempt: 1, score: 8.0, submittedAt: '12/12/2023 19:45' },
-        { attempt: 2, score: 8.8, submittedAt: '13/12/2023 15:30' },
-      ],
-      bestScore: 8.8,
-      status: 'Đã hoàn thành',
-    },
-  ];
+  const allMasterClassroomAssignments = useMemo(
+    () => (analytics?.classroom_assignments || []).map(mapAssignmentRecord),
+    [analytics]
+  );
 
-  const allMasterClassroomAssignments = useMemo(() => {
-    return mappedRealAssignments;
-  }, [mappedRealAssignments]);
-
-  // Comprehensive AI-Generated Assignments list across all subjects
-  const allMasterAiAssignments = [
-    {
-      id: 1,
-      subjectId: 'math',
-      subjectName: 'Toán',
-      badgeColor: '#7C3AED',
-      title: 'Luyện tập AI – Khảo sát hàm số nâng cao',
-      attemptsCount: 3,
-      attemptsDetails: [
-        { attempt: 1, score: 6.5, submittedAt: '18/10/2023 20:00' },
-        { attempt: 2, score: 8.0, submittedAt: '19/10/2023 15:45' },
-        { attempt: 3, score: 9.2, submittedAt: '20/10/2023 10:20' },
-      ],
-      bestScore: 9.2,
-      status: 'Đã hoàn thành',
-    },
-    {
-      id: 2,
-      subjectId: 'physics',
-      subjectName: 'Vật lý',
-      badgeColor: '#2563EB',
-      title: 'Luyện tập AI – Mạch dao động LC và Sóng điện từ',
-      attemptsCount: 2,
-      attemptsDetails: [
-        { attempt: 1, score: 7.8, submittedAt: '24/10/2023 19:30' },
-        { attempt: 2, score: 8.8, submittedAt: '25/10/2023 14:10' },
-      ],
-      bestScore: 8.8,
-      status: 'Đã hoàn thành',
-    },
-    {
-      id: 3,
-      subjectId: 'chemistry',
-      subjectName: 'Hóa',
-      badgeColor: '#059669',
-      title: 'Luyện tập AI – Bài toán kim loại tác dụng HNO3',
-      attemptsCount: 2,
-      attemptsDetails: [
-        { attempt: 1, score: 8.0, submittedAt: '30/10/2023 20:15' },
-        { attempt: 2, score: 8.6, submittedAt: '31/10/2023 16:30' },
-      ],
-      bestScore: 8.6,
-      status: 'Đã hoàn thành',
-    },
-    {
-      id: 4,
-      subjectId: 'english',
-      subjectName: 'Tiếng Anh',
-      badgeColor: '#0284C7',
-      title: 'Luyện tập AI – IELTS Vocabulary & Phrasal Verbs',
-      attemptsCount: 1,
-      attemptsDetails: [
-        { attempt: 1, score: 9.5, submittedAt: '05/11/2023 18:40' },
-      ],
-      bestScore: 9.5,
-      status: 'Đã hoàn thành',
-    },
-    {
-      id: 5,
-      subjectId: 'literature',
-      subjectName: 'Ngữ văn',
-      badgeColor: '#DC2626',
-      title: 'Luyện tập AI – Phân tích nhân vật văn học hiện thực',
-      attemptsCount: 1,
-      attemptsDetails: [
-        { attempt: 1, score: 8.0, submittedAt: '11/11/2023 21:10' },
-      ],
-      bestScore: 8.0,
-      status: 'Đã hoàn thành',
-    },
-    {
-      id: 6,
-      subjectId: 'biology',
-      subjectName: 'Sinh học',
-      badgeColor: '#16A34A',
-      title: 'Luyện tập AI – Đột biến gen và nhiễm sắc thể',
-      attemptsCount: 2,
-      attemptsDetails: [
-        { attempt: 1, score: 7.6, submittedAt: '16/11/2023 19:00' },
-        { attempt: 2, score: 8.4, submittedAt: '17/11/2023 15:30' },
-      ],
-      bestScore: 8.4,
-      status: 'Đã hoàn thành',
-    },
-    {
-      id: 7,
-      subjectId: 'informatics',
-      subjectName: 'Tin học',
-      badgeColor: '#9333EA',
-      title: 'Luyện tập AI – Thuật toán sắp xếp và tìm kiếm',
-      attemptsCount: 1,
-      attemptsDetails: [
-        { attempt: 1, score: 9.5, submittedAt: '21/11/2023 10:25' },
-      ],
-      bestScore: 9.5,
-      status: 'Đã hoàn thành',
-    },
-    {
-      id: 8,
-      subjectId: 'math',
-      subjectName: 'Toán',
-      badgeColor: '#7C3AED',
-      title: 'Luyện tập AI – Tích phân và ứng dụng thực tế',
-      attemptsCount: 2,
-      attemptsDetails: [
-        { attempt: 1, score: 7.8, submittedAt: '25/11/2023 19:30' },
-        { attempt: 2, score: 8.8, submittedAt: '26/11/2023 14:10' },
-      ],
-      bestScore: 8.8,
-      status: 'Đã hoàn thành',
-    },
-    {
-      id: 9,
-      subjectId: 'math',
-      subjectName: 'Toán',
-      badgeColor: '#7C3AED',
-      title: 'Luyện tập AI – Phương trình mặt phẳng và mặt cầu Oxyz',
-      attemptsCount: 2,
-      attemptsDetails: [
-        { attempt: 1, score: 8.2, submittedAt: '02/12/2023 20:10' },
-        { attempt: 2, score: 9.0, submittedAt: '03/12/2023 16:30' },
-      ],
-      bestScore: 9.0,
-      status: 'Đã hoàn thành',
-    },
-    {
-      id: 10,
-      subjectId: 'math',
-      subjectName: 'Toán',
-      badgeColor: '#7C3AED',
-      title: 'Luyện tập AI – Cực trị hàm số chứa tham số m',
-      attemptsCount: 1,
-      attemptsDetails: [
-        { attempt: 1, score: 8.6, submittedAt: '10/12/2023 21:00' },
-      ],
-      bestScore: 8.6,
-      status: 'Đã hoàn thành',
-    },
-  ];
+  const allMasterAiAssignments = useMemo(
+    () => (analytics?.ai_assignments || []).map(mapAssignmentRecord),
+    [analytics]
+  );
 
   // Filtered assignments based on current subject filter
   const visibleClassroomAssignments = useMemo(() => {
@@ -691,29 +443,41 @@ export default function StudentDetailModal({
     aiPage * itemsPerPage
   );
 
-  // 3. Full subject final scores dataset for student with 4 regular assessments
-  const rawSubjectScores = useMemo(() => [
-    { id: 'math', name: 'Toán học', tx1: 8.5, tx2: 9.0, tx3: 8.8, tx4: 9.2, midterm: 9.5, final: 8.7, avgSubject: 9.2, totalFinal: 9.2, rating: 'Đạt chuẩn giỏi', ratingCode: 'excellent' },
-    { id: 'physics', name: 'Vật lý', tx1: 8.0, tx2: 8.5, tx3: 8.5, tx4: 9.0, midterm: 9.0, final: 8.8, avgSubject: 8.8, totalFinal: 8.8, rating: 'Đạt chuẩn giỏi', ratingCode: 'excellent' },
-    { id: 'chemistry', name: 'Hóa học', tx1: 8.0, tx2: 8.2, tx3: 8.5, tx4: 8.0, midterm: 8.5, final: 8.6, avgSubject: 8.5, totalFinal: 8.5, rating: 'Đạt chuẩn giỏi', ratingCode: 'excellent' },
-    { id: 'literature', name: 'Ngữ văn', tx1: 7.5, tx2: 8.0, tx3: 7.8, tx4: 8.0, midterm: 8.2, final: 8.5, avgSubject: 8.2, totalFinal: 8.2, rating: 'Đạt chuẩn giỏi', ratingCode: 'excellent' },
-    { id: 'english', name: 'Tiếng Anh', tx1: 9.0, tx2: 9.5, tx3: 9.2, tx4: 9.0, midterm: 9.6, final: 9.4, avgSubject: 9.4, totalFinal: 9.4, rating: 'Đạt chuẩn giỏi', ratingCode: 'excellent' },
-    { id: 'informatics', name: 'Tin học', tx1: 9.5, tx2: 9.5, tx3: 9.5, tx4: 9.6, midterm: 9.8, final: 9.5, avgSubject: 9.6, totalFinal: 9.6, rating: 'Đạt chuẩn giỏi', ratingCode: 'excellent' },
-    { id: 'civics', name: 'GDCD', tx1: 9.0, tx2: 9.0, tx3: 9.0, tx4: 9.2, midterm: 9.2, final: 9.0, avgSubject: 9.1, totalFinal: 9.1, rating: 'Đạt chuẩn giỏi', ratingCode: 'excellent' },
-    { id: 'history', name: 'Lịch sử', tx1: 8.5, tx2: 8.5, tx3: 8.5, tx4: 8.6, midterm: 8.6, final: 8.8, avgSubject: 8.7, totalFinal: 8.7, rating: 'Đạt chuẩn giỏi', ratingCode: 'excellent' },
-    { id: 'biology', name: 'Sinh học', tx1: 8.0, tx2: 8.0, tx3: 8.2, tx4: 8.0, midterm: 8.4, final: 8.2, avgSubject: 8.2, totalFinal: 8.2, rating: 'Đạt chuẩn giỏi', ratingCode: 'excellent' },
-    { id: 'geography', name: 'Địa lý', tx1: 7.0, tx2: 7.5, tx3: 7.5, tx4: 8.0, midterm: 8.0, final: 7.8, avgSubject: 7.8, totalFinal: 7.8, rating: 'Đạt chuẩn khá', ratingCode: 'good' },
-  ], []);
+  // 3. Real DB-backed subject summary scores table
+  const rawSubjectScores = useMemo(() => {
+    const classifyRating = (score) => {
+      if (score === null || score === undefined) {
+        return { rating: 'Chưa có điểm', ratingCode: 'none' };
+      }
+      if (score >= 8.0) return { rating: 'Đạt chuẩn giỏi', ratingCode: 'excellent' };
+      if (score >= 6.5) return { rating: 'Đạt chuẩn khá', ratingCode: 'good' };
+      if (score >= 5.0) return { rating: 'Đạt chuẩn TB', ratingCode: 'average' };
+      return { rating: 'Cần cố gắng', ratingCode: 'weak' };
+    };
+
+    return (analytics?.subjects || []).map((s) => {
+      const key = getSubjectIdByName(s.subject_name || '') || String(s.subject_id || s.subject_name);
+      const { rating, ratingCode } = classifyRating(s.overall_avg_score);
+      return {
+        id: key,
+        name: s.subject_name,
+        classroomCompleted: s.classroom_completed_count ?? 0,
+        classroomTotal: s.classroom_total_count ?? 0,
+        classroomAvg: s.classroom_avg_score ?? null,
+        aiCompleted: s.ai_completed_count ?? 0,
+        aiAvg: s.ai_avg_score ?? null,
+        overallAvg: s.overall_avg_score ?? null,
+        rating,
+        ratingCode,
+      };
+    });
+  }, [analytics]);
 
   // Filter & Sort Subject Final Scores
   const filteredAndSortedSubjectScores = useMemo(() => {
-    let list = isHomeroom 
+    let list = isHomeroom
       ? [...rawSubjectScores]
       : rawSubjectScores.filter(item => item.id === selectedSubject);
-
-    if (list.length === 0) {
-      list = [rawSubjectScores[0]];
-    }
 
     if (isHomeroom) {
       if (scoreRatingFilter !== 'all') {
@@ -721,9 +485,9 @@ export default function StudentDetailModal({
       }
 
       if (scoreSortOrder === 'desc') {
-        list.sort((a, b) => b.totalFinal - a.totalFinal);
+        list.sort((a, b) => (b.overallAvg ?? -1) - (a.overallAvg ?? -1));
       } else if (scoreSortOrder === 'asc') {
-        list.sort((a, b) => a.totalFinal - b.totalFinal);
+        list.sort((a, b) => (a.overallAvg ?? 999) - (b.overallAvg ?? 999));
       }
     }
 
@@ -832,7 +596,13 @@ export default function StudentDetailModal({
                         : `Đã làm: ${classroomScores.completedCount}/${classroomScores.totalCount} bài`}
                     </span>
                   </div>
-                  <span className="radar-card-subtitle">{classroomScores.avgPercent}% Điểm trung bình hoàn thành</span>
+                  <span className="radar-card-subtitle">
+                    {loadingAnalytics
+                      ? 'Đang tải dữ liệu...'
+                      : classroomScores.avgPercent !== null
+                        ? `${classroomScores.avgPercent}% Điểm trung bình hoàn thành`
+                        : 'Chưa có dữ liệu điểm hoàn thành'}
+                  </span>
                 </div>
               </div>
 
@@ -852,7 +622,7 @@ export default function StudentDetailModal({
                       <div key={`class-subj-${idx}`} className="breakdown-item">
                         <span className={`dot ${item.classDot}`}></span>
                         <span className="breakdown-label">{item.name}</span>
-                        <span className="breakdown-value">{item.classScore}/10</span>
+                        <span className="breakdown-value">{formatScoreOutOfTen(item.classScore)}</span>
                       </div>
                     ))
                   ) : (
@@ -860,17 +630,17 @@ export default function StudentDetailModal({
                       <div className="breakdown-item">
                         <span className="dot dot-purple"></span>
                         <span className="breakdown-label">Nhận biết</span>
-                        <span className="breakdown-value">{classroomScores.recognition}/10</span>
+                        <span className="breakdown-value">{formatScoreOutOfTen(classroomScores.recognition)}</span>
                       </div>
                       <div className="breakdown-item">
                         <span className="dot dot-lavender"></span>
                         <span className="breakdown-label">Thông hiểu</span>
-                        <span className="breakdown-value">{classroomScores.comprehension}/10</span>
+                        <span className="breakdown-value">{formatScoreOutOfTen(classroomScores.comprehension)}</span>
                       </div>
                       <div className="breakdown-item">
                         <span className="dot dot-violet"></span>
                         <span className="breakdown-label">Vận dụng</span>
-                        <span className="breakdown-value">{classroomScores.application}/10</span>
+                        <span className="breakdown-value">{formatScoreOutOfTen(classroomScores.application)}</span>
                       </div>
                     </>
                   )}
@@ -893,7 +663,13 @@ export default function StudentDetailModal({
                         : `Đã làm: ${aiScores.completedCount} bài tập AI`}
                     </span>
                   </div>
-                  <span className="radar-card-subtitle">{aiScores.avgPercent}% Điểm trung bình hoàn thành</span>
+                  <span className="radar-card-subtitle">
+                    {loadingAnalytics
+                      ? 'Đang tải dữ liệu...'
+                      : aiScores.avgPercent !== null
+                        ? `${aiScores.avgPercent}% Điểm trung bình hoàn thành`
+                        : 'Chưa có dữ liệu điểm hoàn thành'}
+                  </span>
                 </div>
               </div>
 
@@ -913,7 +689,7 @@ export default function StudentDetailModal({
                       <div key={`ai-subj-${idx}`} className="breakdown-item">
                         <span className={`dot ${item.aiDot}`}></span>
                         <span className="breakdown-label">{item.name}</span>
-                        <span className="breakdown-value">{item.aiScore}/10</span>
+                        <span className="breakdown-value">{formatScoreOutOfTen(item.aiScore)}</span>
                       </div>
                     ))
                   ) : (
@@ -921,17 +697,17 @@ export default function StudentDetailModal({
                       <div className="breakdown-item">
                         <span className="dot dot-blue"></span>
                         <span className="breakdown-label">Nhận biết</span>
-                        <span className="breakdown-value">{aiScores.recognition}/10</span>
+                        <span className="breakdown-value">{formatScoreOutOfTen(aiScores.recognition)}</span>
                       </div>
                       <div className="breakdown-item">
                         <span className="dot dot-sky"></span>
                         <span className="breakdown-label">Thông hiểu</span>
-                        <span className="breakdown-value">{aiScores.comprehension}/10</span>
+                        <span className="breakdown-value">{formatScoreOutOfTen(aiScores.comprehension)}</span>
                       </div>
                       <div className="breakdown-item">
                         <span className="dot dot-indigo"></span>
                         <span className="breakdown-label">Vận dụng</span>
-                        <span className="breakdown-value">{aiScores.application}/10</span>
+                        <span className="breakdown-value">{formatScoreOutOfTen(aiScores.application)}</span>
                       </div>
                     </>
                   )}
@@ -991,11 +767,11 @@ export default function StudentDetailModal({
                         </td>
                         <td>
                           <div className="attempts-score-pills">
-                            {item.attemptsDetails.map((att) => (
+                            {item.attemptsDetails.length > 0 ? item.attemptsDetails.map((att) => (
                               <span key={att.attempt} className="attempt-detail-pill" title={`Nộp lúc: ${att.submittedAt}`}>
                                 Lần {att.attempt}: <strong>{att.score.toFixed(1)}</strong>
                               </span>
-                            ))}
+                            )) : <span className="attempt-detail-pill">Chưa có điểm</span>}
                           </div>
                         </td>
                         <td>
@@ -1113,16 +889,16 @@ export default function StudentDetailModal({
                         </td>
                         <td>
                           <div className="attempts-score-pills">
-                            {item.attemptsDetails.map((att) => (
+                            {item.attemptsDetails.length > 0 ? item.attemptsDetails.map((att) => (
                               <span key={att.attempt} className="attempt-detail-pill" title={`Nộp lúc: ${att.submittedAt}`}>
                                 Lần {att.attempt}: <strong>{att.score.toFixed(1)}</strong>
                               </span>
-                            ))}
+                            )) : <span className="attempt-detail-pill">Chưa có điểm</span>}
                           </div>
                         </td>
                         <td>
                           <span className="score-pill pill-blue">
-                            {item.bestScore.toFixed(1)}
+                            {item.bestScore === null ? '--' : item.bestScore.toFixed(1)}
                           </span>
                         </td>
                         <td>
@@ -1245,23 +1021,6 @@ export default function StudentDetailModal({
                   <Printer size={14} />
                   <span>Xuất bảng điểm</span>
                 </button>
-
-                {/* Export gradebook CSV across all subjects */}
-                <button
-                  type="button"
-                  className="btn-print-transcript"
-                  onClick={async () => {
-                    try {
-                      const res = await attemptsApi.getAttempts({ student_id: student.id });
-                      downloadGradebookCsv(Array.isArray(res) ? res : res?.items || [], `gradebook_${student.code || student.id}.csv`);
-                    } catch (e) {
-                      toast.error('Không thể xuất sổ điểm.');
-                    }
-                  }}
-                  title="Export gradebook (all subjects) as CSV"
-                >
-                  <span>Export CSV (all subjects)</span>
-                </button>
               </div>
             </div>
 
@@ -1269,75 +1028,62 @@ export default function StudentDetailModal({
               <table className="single-subject-table detail-grades-table">
                 <thead>
                   <tr>
-                    <th rowSpan="2" className="th-main-subj">Môn học</th>
-                    <th colSpan="4" className="th-regular-header">Kiểm tra thường xuyên</th>
-                    <th rowSpan="2">Điểm Giữa kỳ</th>
-                    <th rowSpan="2">Điểm Cuối kỳ</th>
-                    <th rowSpan="2">Điểm Trung bình môn</th>
-                    <th rowSpan="2">Điểm Tổng kết</th>
-                    <th rowSpan="2">Đánh giá</th>
-                  </tr>
-                  <tr>
-                    <th className="th-sub-tx">TX1</th>
-                    <th className="th-sub-tx">TX2</th>
-                    <th className="th-sub-tx">TX3</th>
-                    <th className="th-sub-tx">TX4</th>
+                    <th className="th-main-subj">Môn học</th>
+                    <th>Bài tập trên lớp</th>
+                    <th>Điểm TB trên lớp</th>
+                    <th>Bài tập AI</th>
+                    <th>Điểm TB AI</th>
+                    <th>Điểm trung bình chung</th>
+                    <th>Đánh giá</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredAndSortedSubjectScores.map((row) => (
-                    <tr key={row.id} className="single-subject-row">
-                      <td className="td-subject-name">
-                        <strong>{row.name}</strong>
-                      </td>
-                      <td>
-                        <span className="score-pill pill-green">
-                          {row.tx1.toFixed(1)}
-                        </span>
-                      </td>
-                      <td>
-                        <span className="score-pill pill-green">
-                          {row.tx2.toFixed(1)}
-                        </span>
-                      </td>
-                      <td>
-                        <span className="score-pill pill-green">
-                          {row.tx3.toFixed(1)}
-                        </span>
-                      </td>
-                      <td>
-                        <span className="score-pill pill-green">
-                          {row.tx4.toFixed(1)}
-                        </span>
-                      </td>
-                      <td>
-                        <span className="score-pill pill-blue-score">
-                          {row.midterm.toFixed(1)}
-                        </span>
-                      </td>
-                      <td>
-                        <span className="score-pill pill-red-score">
-                          {row.final.toFixed(1)}
-                        </span>
-                      </td>
-                      <td>
-                        <span className="score-pill pill-purple">
-                          {row.avgSubject.toFixed(1)}
-                        </span>
-                      </td>
-                      <td>
-                        <span className="score-pill pill-purple bold-score">
-                          {row.totalFinal.toFixed(1)}
-                        </span>
-                      </td>
-                      <td>
-                        <span className={`status-badge ${row.ratingCode === 'excellent' ? 'badge-good' : 'badge-fair'}`}>
-                          <CheckCircle2 size={13} className="status-icon" />
-                          <span>{row.rating}</span>
-                        </span>
+                  {filteredAndSortedSubjectScores.length > 0 ? (
+                    filteredAndSortedSubjectScores.map((row) => (
+                      <tr key={row.id} className="single-subject-row">
+                        <td className="td-subject-name">
+                          <strong>{row.name}</strong>
+                        </td>
+                        <td>
+                          <span className="attempt-count-badge purple-badge">
+                            {row.classroomCompleted}/{row.classroomTotal} bài
+                          </span>
+                        </td>
+                        <td>
+                          <span className="score-pill pill-purple">
+                            {row.classroomAvg !== null ? row.classroomAvg.toFixed(1) : '--'}
+                          </span>
+                        </td>
+                        <td>
+                          <span className="attempt-count-badge blue-badge">
+                            {row.aiCompleted} bài
+                          </span>
+                        </td>
+                        <td>
+                          <span className="score-pill pill-blue-score">
+                            {row.aiAvg !== null ? row.aiAvg.toFixed(1) : '--'}
+                          </span>
+                        </td>
+                        <td>
+                          <span className="score-pill pill-purple bold-score">
+                            {row.overallAvg !== null ? row.overallAvg.toFixed(1) : '--'}
+                          </span>
+                        </td>
+                        <td>
+                          <span className={`status-badge ${row.ratingCode === 'excellent' ? 'badge-good' : 'badge-fair'}`}>
+                            <CheckCircle2 size={13} className="status-icon" />
+                            <span>{row.rating}</span>
+                          </span>
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td colSpan={7} className="empty-table-cell">
+                        Chưa có dữ liệu điểm trung bình môn học.
                       </td>
                     </tr>
-                  ))}
+                  )}
                 </tbody>
               </table>
             </div>

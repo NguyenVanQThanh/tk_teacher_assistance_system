@@ -109,6 +109,20 @@ def list_chapters(
     return AiExerciseService(db).student_chapters(current_user, subject_id, grade)
 
 
+@router.get(
+    "/teacher/chapters",
+    response_model=List[AiChapterOut],
+    dependencies=[Depends(require_perm("EXE_EXERCISE_MANAGE"))],
+)
+def list_teacher_chapters(
+    subject_id: UUID = Query(..., description="Subject ID"),
+    grade: int = Query(..., ge=10, le=12, description="Grade 10-12"),
+    db: Session = Depends(get_db),
+):
+    """List SGK textbook chapters and lessons for a subject and grade (10-12) for teacher/admin AI creation."""
+    return AiExerciseService(db).teacher_chapters(subject_id, grade)
+
+
 async def _parse_student_request(request: Request, db: Session, current_user: User):
     """Validate the multipart request and return (payload, file_text, file_name)."""
     _require_student(db, current_user)
